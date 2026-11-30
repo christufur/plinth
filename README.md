@@ -170,4 +170,4 @@ CI runs all three on macOS, Linux and Windows for each pull request.
 
 ## License
 
-MIT, as set in `package.json`.
+MIT. See [LICENSE](LICENSE).
