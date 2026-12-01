@@ -20,8 +20,10 @@ export type Rule = { field: Field; op: TextOp | NumOp | AddedOp; value: string; 
 export type SmartRules = {
   match: "all" | "any";
   rules: Rule[];
-  limit?: number; // the first this many tracks, after sorting
-  sort?: Sort; // library order when unset
+  // the first this many tracks, after sorting
+  limit?: number;
+  // library order when unset
+  sort?: Sort;
 };
 
 export const isNumField = (f: Field) => f === "year" || f === "duration";
@@ -57,7 +59,8 @@ function matchesAdded(t: Track, rule: Rule, now: number): boolean {
   if (!t.added) return false;
   if (rule.op === "in the last") {
     const days = num(rule.value);
-    return days === null || t.added >= now - days * 86_400; // an empty box filters nothing yet
+    // an empty box filters nothing yet
+    return days === null || t.added >= now - days * 86_400;
   }
   const at = dayStart(rule.value);
   if (at === null) return true;
@@ -73,14 +76,17 @@ function matches(t: Track, rule: Rule, favorites: ReadonlySet<string> | undefine
   if (isAddedField(rule.field)) return matchesAdded(t, rule, now);
   if (isNumField(rule.field)) {
     const at = numberAt(t, rule.field);
-    if (at === null) return false; // a missing year is in no year range
+    // a missing year is in no year range
+    if (at === null) return false;
     const lo = num(rule.value);
-    if (lo === null) return true; // an empty box filters nothing yet
+    // an empty box filters nothing yet
+    if (lo === null) return true;
     if (rule.op === "is") return at === lo;
     if (rule.op === "at least") return at >= lo;
     if (rule.op === "at most") return at <= lo;
     const hi = num(rule.upper);
-    if (hi === null) return at >= lo; // "between" with only the first box filled reads as "at least"
+    // "between" with only the first box filled reads as "at least"
+    if (hi === null) return at >= lo;
     return at >= Math.min(lo, hi) && at <= Math.max(lo, hi);
   }
   const needle = rule.value.trim().toLowerCase();
@@ -91,7 +97,8 @@ function matches(t: Track, rule: Rule, favorites: ReadonlySet<string> | undefine
   if (rule.op === "contains") return vals.some((v) => v.includes(needle));
   if (rule.op === "starts with") return vals.some((v) => v.startsWith(needle));
   if (rule.op === "is not") return !vals.some((v) => v === needle);
-  return vals.some((v) => v === needle); // "is"
+  // "is"
+  return vals.some((v) => v === needle);
 }
 
 // "added" is the one sort that reads backwards: newest first is the only useful order for it, so the
@@ -105,14 +112,16 @@ function keyOf(by: Sort): (t: Track) => string | number | null {
   if (by === "album") return (t) => (t.album ?? "").toLowerCase();
   if (by === "year") return (t) => t.year;
   if (by === "added") return newestFirst;
-  return (t) => (t.secs > 0 ? t.secs : null); // a length that could not be read sorts with the untagged
+  // a length that could not be read sorts with the untagged
+  return (t) => (t.secs > 0 ? t.secs : null);
 }
 
 function compare(key: (t: Track) => string | number | null, a: Track, b: Track) {
   const x = key(a);
   const y = key(b);
   if (x === y) return 0;
-  if (x === null || x === "") return 1; // untagged last, either direction
+  // untagged last, either direction
+  if (x === null || x === "") return 1;
   if (y === null || y === "") return -1;
   return typeof x === "string" ? x.localeCompare(y as string) : x - (y as number);
 }

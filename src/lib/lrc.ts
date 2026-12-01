@@ -16,7 +16,8 @@ export function parseLrc(text: string): Line[] {
     }
     if (!times.length) continue;
     const body = raw.replace(TIME, "").trim();
-    if (!body) continue; // an instrumental gap, not a line to show
+    // an instrumental gap, not a line to show
+    if (!body) continue;
     for (const time of times) lines.push({ time, text: body });
   }
   return lines.sort((a, b) => a.time - b.time);

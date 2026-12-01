@@ -4,8 +4,10 @@ import { playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 
 type Opts = {
-  from?: { id: string; index: number }; // set when the row is inside a plain playlist
-  onnew?: (id: string) => void; // open the playlist "+ New playlist…" just made
+  // set when the row is inside a plain playlist
+  from?: { id: string; index: number };
+  // open the playlist "+ New playlist…" just made
+  onnew?: (id: string) => void;
 };
 
 // smart playlists fill themselves from their rules, so a track can neither be added to one nor removed from it

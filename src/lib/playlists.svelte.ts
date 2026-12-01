@@ -5,7 +5,8 @@ export type Playlist = {
   id: string;
   name: string;
   tracks: string[];
-  rules?: SmartRules; // set = smart: its tracks come from the rules, not from `tracks`
+  // set = smart: its tracks come from the rules, not from `tracks`
+  rules?: SmartRules;
 };
 
 // error lives inside the object: a module can't export a $state it reassigns
@@ -14,14 +15,16 @@ export const playlists = $state({
   error: null as string | null,
 });
 
-let loaded = false; // never save before a successful load, or it'd overwrite the file
+// never save before a successful load, or it'd overwrite the file
+let loaded = false;
 
 async function load() {
   try {
     playlists.playlists = await invoke<Playlist[]>("load_playlists");
     loaded = true;
   } catch (e) {
-    playlists.error = String(e); // damaged file: show it, keep saving disabled
+    // damaged file: show it, keep saving disabled
+    playlists.error = String(e);
   }
 }
 load();
@@ -46,7 +49,8 @@ export function add(name = `New playlist ${playlists.playlists.length + 1}`): st
   return id;
 }
 
-const FAVORITES = "favorites"; // fixed id, so the heart always finds the same playlist
+// fixed id, so the heart always finds the same playlist
+const FAVORITES = "favorites";
 
 export const isFavorite = (path: string | null) =>
   !!path && !!playlists.playlists.find((p) => p.id === FAVORITES)?.tracks.includes(path);
