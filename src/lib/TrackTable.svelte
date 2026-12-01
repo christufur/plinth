@@ -24,11 +24,14 @@
     listKey,
   }: {
     tracks: Track[];
-    listKey: string; // which list this is, so each keeps its own selected row
+    // which list this is, so each keeps its own selected row
+    listKey: string;
     empty?: string;
     onmenu?: (t: Track, index: number) => void;
-    onmove?: (from: number, to: number) => void; // set = playlist: ≡ handles, row numbers
-    albumView?: boolean; // set = single album: tag track numbers, no artist/album columns (both are in the title)
+    // set = playlist: ≡ handles, row numbers
+    onmove?: (from: number, to: number) => void;
+    // set = single album: tag track numbers, no artist/album columns (both are in the title)
+    albumView?: boolean;
   } = $props();
 
   // each column carries its own label, sort key and cell text, so dropping one leaves the header and
@@ -38,8 +41,10 @@
     sort: (t: Track) => string | number | null;
     text: (t: Track) => string | number;
     num?: boolean;
-    id?: boolean; // the title column keeps the full ink
-    inAlbum?: boolean; // kept in the single-album view, where artist and album would only repeat the title
+    // the title column keeps the full ink
+    id?: boolean;
+    // kept in the single-album view, where artist and album would only repeat the title
+    inAlbum?: boolean;
   };
   const allColumns: Column[] = [
     { label: "Title", sort: (t) => t.title, text: (t) => t.title, id: true, inAlbum: true },
@@ -77,8 +82,10 @@
 
   // only the rows near the screen are in the page: 50k rows of buttons would freeze every keystroke.
   // Rows are one fixed height, so the scroll offset of the page's scroller says which ones those are
-  const WINDOW = 200; // shorter lists render whole, so drag and focus stay plain
-  const EXTRA = 30; // rows kept above and below the screen, so a fast scroll never shows a gap
+  // shorter lists render whole, so drag and focus stay plain
+  const WINDOW = 200;
+  // rows kept above and below the screen, so a fast scroll never shows a gap
+  const EXTRA = 30;
   let scroller: HTMLElement | null = null;
   let view = $state({ top: 0, height: 1000, offset: 0, row: 28 });
   function measure() {
@@ -87,7 +94,8 @@
     view = {
       top: scroller.scrollTop,
       height: scroller.clientHeight,
-      offset: rows.getBoundingClientRect().top - box.top + scroller.scrollTop, // the title above the table
+      // the title above the table
+      offset: rows.getBoundingClientRect().top - box.top + scroller.scrollTop,
       row: rows.querySelector<HTMLElement>("[data-item]")?.offsetHeight || 28,
     };
   }
@@ -114,7 +122,8 @@
     scroller?.addEventListener("scroll", measure, { passive: true });
     const resized = new ResizeObserver(measure);
     if (scroller) resized.observe(scroller);
-    reveal(selIdx); // coming back to a list: bring its selected row into view
+    // coming back to a list: bring its selected row into view
+    reveal(selIdx);
     return () => {
       scroller?.removeEventListener("scroll", measure);
       resized.disconnect();
@@ -132,9 +141,12 @@
   // window-level like the player's own keys: ←/→ seek and Shift+↑/↓ set volume, so plain ↑/↓ walk the list
   function onkey(e: KeyboardEvent) {
     const el = e.target as HTMLElement;
-    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return; // ⌘F, Shift+↑/↓ volume, Alt+↑/↓ reorder
-    if (el.tagName === "INPUT" || el.isContentEditable) return; // typing a search or a playlist name
-    if (el.closest("dialog")) return; // an open dialog owns the keyboard
+    // ⌘F, Shift+↑/↓ volume, Alt+↑/↓ reorder
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    // typing a search or a playlist name
+    if (el.tagName === "INPUT" || el.isContentEditable) return;
+    // an open dialog owns the keyboard
+    if (el.closest("dialog")) return;
     const key = steps[e.key];
     if (key) {
       e.preventDefault();
@@ -261,7 +273,8 @@
     width: 1.5rem;
     color: var(--faint);
     cursor: grab;
-    touch-action: none; /* keep pointer drags from scrolling the list */
+    /* keep pointer drags from scrolling the list */
+    touch-action: none;
     user-select: none;
   }
   .handles {
