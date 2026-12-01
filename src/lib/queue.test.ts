@@ -3,14 +3,21 @@ import { describe, expect, test } from "bun:test";
 import { backStep, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp } from "./queue";
 
 test("moveItem keeps the playing track current", () => {
-  const q = ["a", "b", "c", "d", "e"]; // "c" playing, at = 2
+  // "c" playing, at = 2
+  const q = ["a", "b", "c", "d", "e"];
   const at = (r: [string[], number]) => r[0][r[1]];
-  expect(moveItem(q, 2, 4, 3)).toEqual([["a", "b", "c", "e", "d"], 2]); // both after current
-  expect(at(moveItem(q, 2, 0, 4))).toBe("c"); // from before to after
-  expect(at(moveItem(q, 2, 4, 0))).toBe("c"); // from after to before
-  expect(moveItem(q, 2, 2, 4)).toEqual([["a", "b", "d", "e", "c"], 4]); // the current one itself
-  expect(at(moveItem(q, 2, 3, 2))).toBe("c"); // onto the current slot
-  expect(q).toEqual(["a", "b", "c", "d", "e"]); // input not changed
+  // both after current
+  expect(moveItem(q, 2, 4, 3)).toEqual([["a", "b", "c", "e", "d"], 2]);
+  // from before to after
+  expect(at(moveItem(q, 2, 0, 4))).toBe("c");
+  // from after to before
+  expect(at(moveItem(q, 2, 4, 0))).toBe("c");
+  // the current one itself
+  expect(moveItem(q, 2, 2, 4)).toEqual([["a", "b", "d", "e", "c"], 4]);
+  // onto the current slot
+  expect(at(moveItem(q, 2, 3, 2))).toBe("c");
+  // input not changed
+  expect(q).toEqual(["a", "b", "c", "d", "e"]);
 });
 
 test("shuffleAfter keeps the head in place and the same items", () => {
@@ -20,7 +27,8 @@ test("shuffleAfter keeps the head in place and the same items", () => {
     expect(s.slice(0, 2)).toEqual(["a", "b"]);
     expect([...s].sort()).toEqual(q);
   }
-  expect(q).toEqual(["a", "b", "c", "d", "e", "f"]); // input not changed
+  // input not changed
+  expect(q).toEqual(["a", "b", "c", "d", "e", "f"]);
 });
 
 test("shuffleAfter moves items", () => {
@@ -35,11 +43,14 @@ test("shuffleAfter handles empty and short lists", () => {
 
 test("shuffleFrom puts the current item first and keeps all the others", () => {
   const q = ["a", "b", "c", "d"];
-  const s = shuffleFrom(q, 3); // last track playing: the rest must still come after it
+  // last track playing: the rest must still come after it
+  const s = shuffleFrom(q, 3);
   expect(s[0]).toBe("d");
   expect([...s].sort()).toEqual(q);
-  expect([...shuffleFrom(q, -1)].sort()).toEqual(q); // nothing playing: shuffle all
-  expect(q).toEqual(["a", "b", "c", "d"]); // input not changed
+  // nothing playing: shuffle all
+  expect([...shuffleFrom(q, -1)].sort()).toEqual(q);
+  // input not changed
+  expect(q).toEqual(["a", "b", "c", "d"]);
 });
 
 describe("stepBack", () => {
@@ -79,7 +90,8 @@ describe("nextStep", () => {
 
 describe("backStep", () => {
   test("a song clicked in a list goes up the list", () => {
-    expect(backStep(0, 0, 1, false)).toBe("list"); // x y z, played y
+    // x y z, played y
+    expect(backStep(0, 0, 1, false)).toBe("list");
   });
   test("a click in a new list goes up that list, not to the old one", () => {
     expect(backStep(3, 3, 1, false)).toBe("list");

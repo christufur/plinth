@@ -40,11 +40,13 @@ describe("lineAt", () => {
   const lines = parseLrc("[00:01.00]a\n[00:05.00]b\n[00:09.50]c");
 
   test("finds the line playing now", () => {
-    expect(lineAt(lines, 0.5)).toBe(-1); // before the first line
+    // before the first line
+    expect(lineAt(lines, 0.5)).toBe(-1);
     expect(lineAt(lines, 1)).toBe(0);
     expect(lineAt(lines, 4.99)).toBe(0);
     expect(lineAt(lines, 5)).toBe(1);
-    expect(lineAt(lines, 100)).toBe(2); // the last line holds to the end
+    // the last line holds to the end
+    expect(lineAt(lines, 100)).toBe(2);
     expect(lineAt([], 3)).toBe(-1);
   });
 });

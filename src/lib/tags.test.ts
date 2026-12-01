@@ -33,7 +33,8 @@ test("feat., remix and live are part of the song", () => {
   expect(t("One Dance (feat. Wizkid & Kyla) (Official Video)").title).toBe("One Dance (feat. Wizkid & Kyla)");
   expect(t("One Dance (Remix) [Official Audio]").title).toBe("One Dance (Remix)");
   expect(t("One Dance (Live) (Official Video)").title).toBe("One Dance (Live)");
-  expect(t("One Dance (Acoustic)").title).toBe("One Dance (Acoustic)"); // an unknown word keeps the group
+  // an unknown word keeps the group
+  expect(t("One Dance (Acoustic)").title).toBe("One Dance (Acoustic)");
 });
 
 test("an artist-less \"Artist - Title\" splits, with any of the three dashes", () => {
