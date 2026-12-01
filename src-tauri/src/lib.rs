@@ -453,14 +453,19 @@ async fn download_audio(
     Ok(read_track(Path::new(&final_path)))
 }
 
+/// Tauri-managed state: the channel to the audio thread started by [`player::spawn`].
 struct Audio(Mutex<Sender<player::Cmd>>);
 
+/// Sends a command to the audio thread. If the thread is gone (no audio device) it is dropped.
 fn send(a: &State<Audio>, c: player::Cmd) {
     let _ = a.0.lock().unwrap().send(c);
 }
 
+/// File extensions treated as audio, compared case-insensitively.
 const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a"];
 
+/// Recursively collects every audio file under `dir` into `out`. Folders that cannot be read are
+/// skipped.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -475,26 +480,40 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether `path` has one of the [`AUDIO_EXT`] extensions. Only the name is checked, not the
+/// contents.
 fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| AUDIO_EXT.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// The one folder watcher, replaced when the library folder changes.
+/// Tauri-managed state: the watcher on the library folder, if one is running.
+///
+/// There is only ever one; [`watch`] replaces it when the library folder changes, and dropping
+/// the old one stops it.
 struct Watch(Mutex<Option<Debouncer<RecommendedWatcher>>>);
 
-// ~1s of quiet, so a file copy or a yt-dlp download rescans once, not per chunk
+/// How long the folder must stay quiet before a rescan, so a file copy or a download triggers one
+/// rescan rather than one per chunk written.
 const WATCH_DEBOUNCE: Duration = Duration::from_secs(1);
 
 /// The watcher's event: the folder it scanned along with its tracks. A scan of the folder the user
 /// just switched away from can finish last, and the frontend must be able to tell it apart.
 #[derive(serde::Serialize, Clone)]
 struct LibraryChanged {
+    /// The library folder that was scanned.
     root: String,
+    /// Every track in it, sorted as [`sort_tracks`] does.
     tracks: Vec<Track>,
 }
 
+/// Starts watching `root` recursively, replacing any earlier watcher (see [`Watch`]).
+///
+/// When audio files or folders change, it waits for [`WATCH_DEBOUNCE`] of quiet, rescans the
+/// whole folder through the tag cache at `cache`, and emits `library_changed` with a
+/// [`LibraryChanged`]. If the folder has gone (an unplugged drive, say) it does not rescan, so the
+/// cache and the list are not wiped.
 fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
     let (emit_app, scan_root, scan_cache) = (app.clone(), root.clone(), cache);
     let mut debouncer = new_debouncer(WATCH_DEBOUNCE, move |res: DebounceEventResult| {
@@ -530,6 +549,16 @@ fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+/// **Command.** Scans a library folder and returns all its tracks, sorted as [`sort_tracks`] does.
+///
+/// Uses and refreshes the tag cache, so only new or changed files are read. Afterwards it starts
+/// a watcher on the folder (see [`watch`]) for live updates; if that fails the scan result is
+/// still returned.
+///
+/// # Errors
+///
+/// When the folder does not exist. This is an error rather than an empty list so that a missing
+/// drive cannot wipe the tag cache.
 #[tauri::command]
 async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -548,8 +577,10 @@ async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String>
     Ok(tracks)
 }
 
-/// What the cache already knows about a folder, read without touching any file: the list shows
-/// at once on launch while the scan re-reads whatever changed.
+/// **Command.** The tracks the tag cache holds for a folder, without reading any audio file.
+///
+/// The frontend calls this on launch to show the library at once, then calls [`scan_folder`] to
+/// catch up with whatever changed.
 #[tauri::command]
 async fn cached_tracks(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
     let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v3.json");
@@ -558,10 +589,13 @@ async fn cached_tracks(app: AppHandle, path: String) -> Result<Vec<Track>, Strin
         .map_err(|e| e.to_string())
 }
 
-/// Cache entry is valid while the file's mtime and size are unchanged.
+/// The tag cache, as stored in `tags-v3.json`: file path to `((mtime, size), track)`.
+///
+/// An entry is reused while the file's mtime and size still match its stamp (see [`stamp`]).
 type Cache = std::collections::HashMap<String, ((u64, u64), Track)>;
 
-/// The file's metadata and the cache stamp (mtime, size) read from it in one go.
+/// Reads a file's metadata and its cache stamp, `(mtime in unix seconds, size in bytes)`, with a
+/// single `stat`. Values that cannot be read are `0`.
 fn stamp(p: &Path) -> (Option<std::fs::Metadata>, (u64, u64)) {
     let m = std::fs::metadata(p).ok();
     let mtime = m
@@ -583,6 +617,11 @@ fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, file)
 }
 
+/// Finds every audio file under `roots` and returns them as sorted [`Track`]s.
+///
+/// With a `cache_file`, a file whose stamp matches its cache entry is taken from the cache and
+/// only the rest are read. The cache is then rewritten with just the files seen, so deleted files
+/// drop out. Without one every file is read.
 fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
     let mut files = Vec::new();
     for r in roots {
@@ -618,7 +657,11 @@ fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
     out
 }
 
-/// One order for both the scan and the cache-only read.
+/// Sorts tracks into library order: by album artist (else artist), album, disc, track number,
+/// then path, ignoring case. Tracks missing a field sort before those that have it.
+///
+/// Both [`scan`] and [`cached`] use it, so the list does not reorder when the scan replaces the
+/// cached view.
 fn sort_tracks(tracks: &mut [Track]) {
     tracks.sort_by_cached_key(|t| {
         (
@@ -631,6 +674,8 @@ fn sort_tracks(tracks: &mut [Track]) {
     });
 }
 
+/// The cache entries for files under `root`, sorted, without touching the files themselves.
+/// A missing or unreadable cache gives an empty list.
 fn cached(cache_file: &Path, root: &Path) -> Vec<Track> {
     let cache: Cache = std::fs::read(cache_file)
         .ok()
