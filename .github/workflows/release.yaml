@@ -18,8 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Oldest supported glibc, so the AppImage/deb run on more distros.
           - name: linux-x86_64
-            os: ubuntu-22.04 # Oldest supported glibc, so the AppImage/deb run on more distros.
+            os: ubuntu-22.04
           - name: windows-x86_64
             os: windows-latest
           - name: macos-aarch64
