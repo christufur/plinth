@@ -942,17 +942,22 @@ fn set_volume(vol: f32, a: State<Audio>) {
     send(&a, player::Cmd::Volume(vol))
 }
 
+/// Where the mini player's last position and size are kept: `popout-frame.txt` in app data.
 fn popout_frame_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(app.path().app_data_dir().ok()?.join("popout-frame.txt"))
 }
 
+/// The mini player's saved frame as logical `(x, y, width, height)`, if one was saved and reads
+/// as four numbers.
 fn load_popout_frame(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
     let text = std::fs::read_to_string(popout_frame_file(app)?).ok()?;
     let n: Vec<f64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
     (n.len() == 4).then(|| (n[0], n[1], n[2], n[3]))
 }
 
-// best effort: losing this only means the popout opens in its default spot
+/// Saves the mini player's position and size (in logical pixels) so it reopens where it was.
+///
+/// Best effort: if this fails, the popout only opens in its default spot next time.
 fn save_popout_frame(window: &tauri::Window) {
     let (Ok(pos), Ok(size), Ok(scale)) = (window.outer_position(), window.inner_size(), window.scale_factor()) else {
         return;
@@ -965,11 +970,22 @@ fn save_popout_frame(window: &tauri::Window) {
     let _ = std::fs::write(file, format!("{} {} {} {}", pos.x, pos.y, size.width, size.height));
 }
 
+/// The mini player's default width, in logical pixels.
 const POPOUT_W: f64 = 360.0;
+/// The mini player's default height, in logical pixels.
 const POPOUT_H: f64 = 104.0;
+/// The gap between the mini player and the screen edges when it opens in its default spot.
 const POPOUT_MARGIN: f64 = 12.0;
 
-// async because building a window in a sync command deadlocks on Windows
+/// **Command.** Opens the mini player ("popout") and hides the main window. If the popout is
+/// already open it is brought to the front instead.
+///
+/// The popout is borderless, stays on top and shows on every workspace. It reopens at its saved
+/// position and size, unless the screen it was on is gone. Otherwise it opens at
+/// [`POPOUT_W`] × [`POPOUT_H`] in the top-right corner of the screen the main window is on.
+/// Closing it shows the main window again (see [`run`]).
+///
+/// It is `async` because building a window in a sync command deadlocks on Windows.
 #[tauri::command]
 async fn open_popout(app: AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("popout") {
@@ -1014,22 +1030,32 @@ async fn open_popout(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// The OS media controls handle: media keys in, now-playing metadata out.
+/// Tauri-managed state: the OS media controls (MPRIS on Linux, the Now Playing widget on macOS,
+/// SMTC on Windows). Media keys come in through it and now-playing info goes out.
+///
 /// `None` when the platform integration could not start; the app then simply has no media keys.
 struct NowPlaying(Mutex<Option<MediaControls>>);
 
-// Windows hands the controls the window's HWND; everywhere else souvlaki needs nothing.
+/// The main window's HWND, which the Windows media controls must be attached to.
 #[cfg(target_os = "windows")]
 fn window_handle(app: &AppHandle) -> Option<*mut std::ffi::c_void> {
     app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as *mut std::ffi::c_void)
 }
 
+/// Only Windows needs a window handle for the media controls, so this is always `None`.
 #[cfg(not(target_os = "windows"))]
 fn window_handle(_app: &AppHandle) -> Option<*mut std::ffi::c_void> {
     None
 }
 
-// macOS requires the commands to be registered on the main thread, which is where setup runs.
+/// Starts the OS media controls and forwards their keys to the frontend as `media_key` events,
+/// with one of `"play"`, `"pause"`, `"toggle"`, `"next"` or `"prev"`. Other controls (seek,
+/// volume, shuffle) are ignored.
+///
+/// Returns `None`, after logging why, when the platform integration is not available.
+///
+/// Must run on the main thread, since macOS only accepts the registration there; Tauri's `setup`
+/// hook does.
 fn init_now_playing(app: &AppHandle) -> Option<MediaControls> {
     let hwnd = window_handle(app);
     // souvlaki panics without an HWND, so a missing window must skip the whole thing
@@ -1065,8 +1091,11 @@ fn init_now_playing(app: &AppHandle) -> Option<MediaControls> {
     Some(controls)
 }
 
-/// What Control Center / SMTC / MPRIS show. `None` title means nothing is loaded: hide the widget.
-/// The update is marshalled to the main thread, which is where macOS accepts now-playing info.
+/// **Command.** Updates what the OS media controls show: the title, artist, album and whether it
+/// is playing. A `None` or blank title means nothing is loaded, and marks playback as stopped.
+///
+/// The update runs on the main thread, the only place macOS accepts now-playing info. Does
+/// nothing when the media controls are unavailable.
 #[tauri::command]
 fn set_now_playing(
     app: AppHandle,
@@ -1099,6 +1128,15 @@ fn set_now_playing(
     });
 }
 
+/// Builds and runs the Tauri app; called from `main`.
+///
+/// It registers the plugins and every command, starts the audio thread, the (empty) folder watcher
+/// slot and the OS media controls as managed state, and handles the mini player's window events:
+/// saving its frame when it closes and showing the main window again once it is gone.
+///
+/// # Panics
+///
+/// When Tauri fails to start.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
