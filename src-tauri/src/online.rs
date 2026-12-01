@@ -1,5 +1,22 @@
-//! Album art and lyrics from free sources (LRCLIB, MusicBrainz + Cover Art Archive), cached in app
-//! data so a file is never touched and an offline player simply shows what it already has.
+//! Album art and lyrics from free web services, cached in the app data folder.
+//!
+//! - **Lyrics** come from [LRCLIB](https://lrclib.net): an exact match on artist, title, album
+//!   and length first, then a search that accepts a hit within two seconds of the track's length.
+//! - **Cover art** comes from the [Cover Art Archive](https://coverartarchive.org), after a
+//!   [MusicBrainz](https://musicbrainz.org) search to find the release. A track with no album tag
+//!   is searched for by song (recording) instead.
+//!
+//! Nothing here writes to an audio file; embedding is a separate, explicit step
+//! (`write_online_at` in the crate root). The cache lives under the app data folder:
+//!
+//! - `lyrics/<key>.json`: an [`Entry`], keyed by the tag artist, title and album.
+//! - `covers/<key>.jpg`: the image bytes (JPEG or PNG despite the extension), keyed by album
+//!   artist and album, or by artist and title for a song with no album.
+//! - `covers/<key>.none`: the unix time a cover look-up found nothing.
+//!
+//! A "not found" is remembered for [`MISS_TTL`] so the services are not asked again on every
+//! play. Offline, the cache still answers, and a failed request is only an `Err` the caller
+//! shows as "nothing found".
 use std::{path::{Path, PathBuf}, sync::OnceLock, time::{Duration, SystemTime, UNIX_EPOCH}};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lofty::picture::MimeType;
@@ -7,19 +24,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::Track;
 
+/// The User-Agent sent with every request; MusicBrainz rejects clients without a meaningful one.
 const UA: &str = "Plinth/0.1.0 ( https://github.com/christufur/plinth )";
+/// How long a request may take before it is given up.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// A "not found" is remembered for a week: no point asking on every play, but a lyric sheet or a
 /// cover someone adds later should turn up without the user clearing anything.
 const MISS_TTL: u64 = 7 * 24 * 60 * 60;
 
+/// A track's lyrics, in either or both forms. Sent to the frontend as is.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Lyrics {
+    /// Time-stamped lyrics in LRC format (`[mm:ss.xx] line`), for a scrolling display.
     pub synced: Option<String>,
+    /// The lyrics as plain text.
     pub plain: Option<String>,
 }
 
 impl Lyrics {
+    /// Whether there are any lyrics at all; the default value means "not found".
     fn found(&self) -> bool {
         self.synced.is_some() || self.plain.is_some()
     }
@@ -28,22 +51,28 @@ impl Lyrics {
 /// A lyrics cache file: what the lookup found, or when it found nothing.
 #[derive(Serialize, Deserialize, Default)]
 struct Entry {
+    /// What was found; both fields `None` for a miss.
     #[serde(flatten)]
     lyrics: Lyrics,
+    /// For a miss, the unix time the look-up found nothing.
     missing_since: Option<u64>,
 }
 
-/// Still worth honoring, i.e. younger than the TTL. A clock that went backwards counts as fresh,
+/// Whether a miss recorded at `missing_since` is still trusted at `now`, i.e. younger than
+/// [`MISS_TTL`]. Once it is not, the look-up is due again. A clock that went backwards counts as fresh,
 /// so a timezone or NTP jump can't make the app hammer the service.
 fn miss_fresh(missing_since: u64, now: u64) -> bool {
     now.saturating_sub(missing_since) < MISS_TTL
 }
 
+/// The current unix time in seconds, or `0` if the clock is before 1970.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// FNV-1a, written out rather than `DefaultHasher`: that one may change between Rust releases,
+/// The 64-bit FNV-1a hash of `s`, used to name cache files.
+///
+/// It is written out rather than `DefaultHasher`: that one may change between Rust releases,
 /// which would orphan every cache file on an upgrade.
 fn hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -54,9 +83,11 @@ fn hash(s: &str) -> u64 {
     h
 }
 
-/// Cache file stem for a set of tag values. Case and padding are folded so the same album filed as
-/// "The Band " and "the band" keeps one entry; each part carries its length so a value that reads
-/// like two joined parts can't pass for that pair.
+/// The cache file stem for a set of tag values: a 16-digit hex hash.
+///
+/// Values are trimmed and lowercased first, so the same album filed as "The Band " and "the band"
+/// shares one entry. Each part carries its length, so a value that reads like two joined parts
+/// can't pass for that pair.
 fn key(parts: &[&str]) -> String {
     let mut framed = String::new();
     for p in parts {
@@ -67,7 +98,8 @@ fn key(parts: &[&str]) -> String {
     format!("{:016x}", hash(&framed))
 }
 
-/// Percent-encodes a query value: every name worth searching has a space, an & or a # in it.
+/// Percent-encodes `s` for use in a URL query, leaving only unreserved characters (letters,
+/// digits, `-`, `_`, `.`, `~`) as they are.
 fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -79,7 +111,8 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// Escapes a value for a Lucene field query, so a title with a quote in it can't break out.
+/// Escapes backslashes and double quotes for a quoted Lucene field value (MusicBrainz's search
+/// syntax), so a title with a quote in it cannot break out of the query.
 fn lucene(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
