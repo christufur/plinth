@@ -378,29 +378,46 @@ async fn lrclib(artist: &str, title: &str, album: Option<&str>, secs: f64) -> Re
         .map_or_else(Lyrics::default, lyrics_of))
 }
 
+/// A MusicBrainz release search answer; only the release IDs are used.
 #[derive(Deserialize)]
 struct ReleaseSearch {
+    /// The matches, best first.
     releases: Vec<Release>,
 }
 
+/// A MusicBrainz release; its ID is what the Cover Art Archive is asked about.
 #[derive(Deserialize)]
 struct Release {
+    /// The release's MusicBrainz ID (MBID).
     id: String,
 }
 
+/// A MusicBrainz recording search answer.
 #[derive(Deserialize)]
 struct RecordingSearch {
+    /// The matches, best first.
     recordings: Vec<Recording>,
 }
 
+/// A MusicBrainz recording, with the releases it appears on.
 #[derive(Deserialize)]
 struct Recording {
+    /// The releases it appears on; absent in the answer when there are none.
     #[serde(default)]
     releases: Vec<Release>,
 }
 
-/// Album art from the Cover Art Archive, found through a MusicBrainz release search; cached per
-/// album and handed back as a data URL. With no album tag the song itself is the search.
+/// Cover art for a track as a `data:` URL: from the cache, or from the Cover Art Archive after a
+/// MusicBrainz release search by album artist (else artist) and album.
+///
+/// Found art is cached per album; a miss is remembered for [`MISS_TTL`]. A track with no album tag
+/// is searched for by song instead (see [`recording_cover`]), with `artist` and `title`
+/// overriding the tags as in [`names`]. `Ok(None)` means no art, including when an album has no
+/// artist to search by.
+///
+/// # Errors
+///
+/// When a request fails or the cover folder cannot be created.
 pub async fn fetch_cover(
     base: &Path,
     t: &Track,
@@ -440,8 +457,9 @@ pub async fn fetch_cover(
     Ok(Some(data_url(&bytes)))
 }
 
-/// Art for a song with no album tag, found through a MusicBrainz recording search and cached by its
-/// credit and title, with a miss of its own: one stray download never stands in for an album.
+/// Cover art for a song with no album tag: from the cache, or found through a MusicBrainz
+/// recording search. Cached, with its own miss file, under [`recording_file`], apart from any
+/// album's art.
 async fn recording_cover(base: &Path, artist: &str, title: &str) -> Result<Option<String>, String> {
     if artist.trim().is_empty() || title.trim().is_empty() {
         return Ok(None);
@@ -470,6 +488,8 @@ async fn recording_cover(base: &Path, artist: &str, title: &str) -> Result<Optio
     Ok(Some(data_url(&bytes)))
 }
 
+/// Searches MusicBrainz for an album and returns the front cover of the first of the top five
+/// matches that has one.
 async fn coverart(artist: &str, album: &str) -> Result<Option<Vec<u8>>, String> {
     slot().await;
     let url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=5", encode(&release_query(artist, album)));
@@ -481,7 +501,8 @@ async fn coverart(artist: &str, album: &str) -> Result<Option<Vec<u8>>, String> 
     front_cover(&ids).await
 }
 
-/// The recording search: a song's own releases are where its art lives, often on one of them only.
+/// Searches MusicBrainz for a song and returns a front cover from the releases it appears on;
+/// often only one of them has art.
 async fn recordingart(artist: &str, title: &str) -> Result<Option<Vec<u8>>, String> {
     slot().await;
     let url = format!("https://musicbrainz.org/ws/2/recording/?query={}&fmt=json&limit=5", encode(&recording_query(artist, title)));
@@ -498,7 +519,9 @@ async fn recordingart(artist: &str, title: &str) -> Result<Option<Vec<u8>>, Stri
     front_cover(&ids).await
 }
 
-/// The first release among these with a front image: the best match may have no art, the next one often does.
+/// Downloads the 500px front cover of the first release, among the first five given, that has one.
+///
+/// The best search match may have no art while the next one does, hence trying several.
 async fn front_cover(releases: &[&str]) -> Result<Option<Vec<u8>>, String> {
     for id in releases.iter().take(5) {
         slot().await;
