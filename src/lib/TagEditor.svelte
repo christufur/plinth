@@ -152,7 +152,8 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 20px 20px 0; /* the pinned action row pads the foot */
+    /* the pinned action row pads the foot */
+    padding: 20px 20px 0;
   }
   h2 {
     font-size: 16px;
@@ -170,7 +171,8 @@
     color: var(--muted);
   }
   input {
-    min-width: 0; /* an input's default width would push the narrow number boxes out of the dialog */
+    /* an input's default width would push the narrow number boxes out of the dialog */
+    min-width: 0;
     height: 32px;
     padding: 0 10px;
     box-sizing: border-box;

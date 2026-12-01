@@ -8,7 +8,8 @@
   import Repeat1 from "@lucide/svelte/icons/repeat-1";
   import { player, toggle, next, prev, canPrev, canNext, toggleShuffle, cycleRepeat } from "$lib/player.svelte";
 
-  let { compact = false }: { compact?: boolean } = $props(); // compact: sits in a row of its own, not under a seek bar
+  // compact: sits in a row of its own, not under a seek bar
+  let { compact = false }: { compact?: boolean } = $props();
 </script>
 
 <div class="controls" class:compact>
@@ -50,7 +51,8 @@
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    padding-inline: calc(2.5rem + 8px); /* the width of a time plus its gap */
+    /* the width of a time plus its gap */
+    padding-inline: calc(2.5rem + 8px);
   }
   .controls.compact {
     display: flex;
@@ -72,7 +74,8 @@
     width: 4px;
     height: 4px;
     border-radius: 50%;
-    background: currentColor; /* on means more than blue, so it reads without colour too */
+    /* on means more than blue, so it reads without colour too */
+    background: currentColor;
   }
   .transport {
     display: flex;

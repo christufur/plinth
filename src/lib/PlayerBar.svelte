@@ -230,7 +230,8 @@
     gap: 16px;
   }
   .queue-box {
-    position: relative; /* the queue panel opens above this */
+    /* the queue panel opens above this */
+    position: relative;
   }
   .queue-btn {
     height: 40px;

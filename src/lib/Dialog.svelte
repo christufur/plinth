@@ -10,9 +10,11 @@
     onclose,
     children,
   }: {
-    label: string; // id of the heading that names the dialog
+    // id of the heading that names the dialog
+    label: string;
     width?: string;
-    changed?: () => boolean; // edits made: then a click outside must not throw them away
+    // edits made: then a click outside must not throw them away
+    changed?: () => boolean;
     onclose: () => void;
     children: Snippet;
   } = $props();
@@ -28,7 +30,8 @@
     return () => back?.focus();
   }}
   oncancel={(e) => {
-    e.preventDefault(); // closing is the parent's call: it unmounts this
+    // closing is the parent's call: it unmounts this
+    e.preventDefault();
     onclose();
   }}
   onclick={(e) => e.target === e.currentTarget && !changed() && onclose()}
@@ -38,19 +41,23 @@
 
 <style>
   dialog {
-    --dialog-bg: light-dark(#fff, #242424); /* a step above the page, as the queue panel is */
+    /* a step above the page, as the queue panel is */
+    --dialog-bg: light-dark(#fff, #242424);
     box-sizing: border-box;
     max-height: calc(100vh - 32px);
-    padding: 0; /* the content pads itself, so a click on the dialog element itself is a click outside */
+    /* the content pads itself, so a click on the dialog element itself is a click outside */
+    padding: 0;
     border: none;
     border-radius: 16px;
-    overflow-y: auto; /* a short window scrolls the dialog; the action row stays pinned below */
+    /* a short window scrolls the dialog; the action row stays pinned below */
+    overflow-y: auto;
     background: var(--dialog-bg);
     color: var(--text);
     box-shadow: 0 12px 32px light-dark(#0002, #0005);
   }
   dialog::backdrop {
-    background: #0005; /* the backdrop sits outside the page's color-scheme, so one tint for both themes */
+    /* the backdrop sits outside the page's color-scheme, so one tint for both themes */
+    background: #0005;
   }
   /* Save and Cancel stay in reach when the dialog has to scroll */
   dialog :global(.actions) {

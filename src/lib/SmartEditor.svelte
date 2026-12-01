@@ -147,7 +147,8 @@
     gap: 12px;
   }
   form {
-    padding: 20px 20px 0; /* the pinned action row pads the foot */
+    /* the pinned action row pads the foot */
+    padding: 20px 20px 0;
   }
   .rules {
     gap: 8px;
@@ -164,7 +165,8 @@
   }
   input,
   select {
-    min-width: 0; /* a control's default width would push the row out of the dialog */
+    /* a control's default width would push the row out of the dialog */
+    min-width: 0;
     height: 32px;
     padding: 0 8px;
     box-sizing: border-box;

@@ -23,10 +23,12 @@
 
   let byPath = $derived(new Map(library.tracks.map((t) => [t.path, t])));
   const title = (path: string) => byPath.get(path)?.title ?? path.split(/[\\/]/).pop();
-  let rest = $derived(player.context.slice(player.at + 1)); // what plays after the queue is empty
+  // what plays after the queue is empty
+  let rest = $derived(player.context.slice(player.at + 1));
   // absolute context index of row k in the "next from" list
   const abs = (k: number) => player.at + 1 + k;
-  const SHOWN = 100; // "play all" on a big library queues thousands; only the first ones matter here
+  // "play all" on a big library queues thousands; only the first ones matter here
+  const SHOWN = 100;
 
   function saveAsPlaylist() {
     const id = add();
@@ -138,13 +140,16 @@
     right: 0;
     bottom: calc(100% + 0.75rem);
     width: 24rem;
-    height: min(28rem, 60vh); /* fixed size; the lists scroll inside */
+    /* fixed size; the lists scroll inside */
+    height: min(28rem, 60vh);
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    background: light-dark(#fff, #242424); /* a step lighter than the page: it sits above it */
+    /* a step lighter than the page: it sits above it */
+    background: light-dark(#fff, #242424);
     border-radius: 16px;
-    box-shadow: 0 12px 32px light-dark(#0002, #0005); /* it floats, so it is the one thing with a shadow */
+    /* it floats, so it is the one thing with a shadow */
+    box-shadow: 0 12px 32px light-dark(#0002, #0005);
   }
   header {
     display: flex;
@@ -209,7 +214,8 @@
     height: 1.75rem;
     cursor: grab;
     color: var(--faint);
-    touch-action: none; /* keep pointer drags from scrolling the list */
+    /* keep pointer drags from scrolling the list */
+    touch-action: none;
     user-select: none;
   }
   .track {
