@@ -1,3 +1,31 @@
+//! The Rust side of Plinth, an offline desktop audio player built on Tauri.
+//!
+//! The Svelte frontend owns the UI, the play queue and the settings; this crate does everything
+//! that needs the OS. Each `#[tauri::command]` function here is called from the frontend with
+//! `invoke`, and the backend reports back with Tauri events. In brief:
+//!
+//! - **Library**: [`scan_folder`] walks a folder for audio files and reads their tags with
+//!   `lofty`, keeping a tag cache (`tags-v3.json` in app data) so unchanged files are not read
+//!   again. [`cached_tracks`] answers from that cache alone so the list shows at once on launch.
+//!   A file watcher then rescans on changes and emits `library_changed`.
+//! - **Playback**: [`play`], [`pause`], [`seek`] and friends forward to the audio thread in
+//!   [`player`], which emits the playback events.
+//! - **Tags**: [`write_tags`] edits a file's tags; [`save_online_tags`] embeds fetched art and
+//!   lyrics.
+//! - **Online look-ups**: [`fetch_lyrics`] and [`fetch_cover`] call free web services through
+//!   [`online`], which caches the answers in app data.
+//! - **Downloads**: [`download_audio`] runs yt-dlp to save a URL's audio into the library,
+//!   emitting `download_progress`.
+//! - **Playlists**: [`load_playlists`] and [`save_playlists`] keep `playlists.json` in app data.
+//! - **Windows and the OS**: [`open_popout`] opens the always-on-top mini player, and
+//!   [`set_now_playing`] feeds the OS media controls, whose keys arrive as `media_key` events.
+//!
+//! Commands that touch the disk run their work through `spawn_blocking`, so the UI never waits on
+//! file I/O. Errors go back to the frontend as plain `String` messages.
+//!
+//! Almost everything in this crate is private, so build these docs with
+//! `cargo doc --document-private-items --open`.
+#![allow(rustdoc::private_intra_doc_links)]
 use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Mutex}, time::Duration};
 use notify_debouncer_mini::{
     new_debouncer,
@@ -11,19 +39,35 @@ use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 mod online;
 mod player;
 
+/// One audio file in the library, as the frontend sees it. Also the value stored in the tag cache.
+///
+/// Every file found is listed, even one whose tags cannot be read: it then has its filename as
+/// the title and no other metadata (see [`read_track_with`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Track {
+    /// Full path to the file; it is also the track's identity everywhere.
     path: String,
+    /// The tagged title, or the filename without its extension (and without a leading track
+    /// number) when the file has none.
     title: String,
+    /// The track artist tag.
     artist: Option<String>,
+    /// The album artist tag, preferred over `artist` for grouping and look-ups.
     album_artist: Option<String>,
+    /// The album tag.
     album: Option<String>,
+    /// Track number from the tags, else from a filename like `01 - Song.mp3`.
     track_no: Option<u32>,
+    /// Disc number.
     disc: Option<u32>,
+    /// Release year.
     year: Option<u32>,
+    /// Length in seconds; `0.0` when the audio could not be parsed.
     secs: f64,
-    // unix seconds of the file's creation time; `default` so a cache file from before this field
-    // still loads, and its entries pick the value up on the next scan
+    /// When the file was added: its creation time in unix seconds (see [`added_at`]).
+    ///
+    /// `#[serde(default)]` lets a cache file written before this field existed still load; its
+    /// entries get a real value on the next scan.
     #[serde(default)]
     added: u64,
 }
@@ -35,12 +79,21 @@ fn added_at(m: Option<&std::fs::Metadata>) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Reads a [`Track`] from the file at `path`. Never fails; see [`read_track_with`].
 fn read_track(path: &Path) -> Track {
     let meta = std::fs::metadata(path).ok();
     read_track_with(path, meta.as_ref())
 }
 
-/// `meta` is the file's metadata when the caller already read it, so the added date costs no second stat
+/// Reads a [`Track`] from the file at `path`, as completely as the file allows.
+///
+/// `meta` is the file's metadata when the caller already read it, so the added date costs no
+/// second `stat`.
+///
+/// This never fails. A file whose audio is damaged is read again for its tags alone (its length
+/// is then `0.0`), and a file with no readable tags at all keeps its filename as the title. When
+/// the tags have no track number it is taken from the filename (see [`filename_number`]), and
+/// for an untagged title that number is also stripped from the front of the name.
 fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
     use lofty::{prelude::*, tag::ItemKey};
     let stem = path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
@@ -92,6 +145,10 @@ fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
     t
 }
 
+/// The track number at the start of a filename, as in `01 - Song.mp3` or `7. Song.mp3`.
+///
+/// Only one to three digits followed by a separator (`-`, `.`, `_` or a space) and more text
+/// count, so `1999.mp3` and `2024 Mix.mp3` are not read as track numbers.
 fn filename_number(path: &Path) -> Option<u32> {
     let stem = path.file_stem()?.to_str()?;
     let digits: String = stem.chars().take_while(|c| c.is_ascii_digit()).collect();
