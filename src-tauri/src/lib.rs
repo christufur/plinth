@@ -545,7 +545,8 @@ fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
         .watcher()
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
-    *app.state::<Watch>().0.lock().unwrap() = Some(debouncer); // dropping the old one stops it
+    // dropping the old one stops it
+    *app.state::<Watch>().0.lock().unwrap() = Some(debouncer);
     Ok(())
 }
 
@@ -628,7 +629,8 @@ fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
         walk(r, &mut files);
     }
     files.sort();
-    files.dedup(); // roots may overlap (library folder inside app data)
+    // roots may overlap (library folder inside app data)
+    files.dedup();
 
     let old: Cache = cache_file
         .and_then(|f| std::fs::read(f).ok())
@@ -646,11 +648,13 @@ fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
         // set on every scan, cache hit or not: entries written before this field existed get a real
         // value here, and a file moved into the folder keeps its own creation time
         t.added = added_at(meta.as_ref());
-        fresh.insert(key, (st, t.clone())); // only seen files survive: deleted ones are pruned
+        // only seen files survive: deleted ones are pruned
+        fresh.insert(key, (st, t.clone()));
         out.push(t);
     }
     if let (Some(f), Ok(b)) = (cache_file, serde_json::to_vec(&fresh)) {
-        let _ = write_atomic(f, &b); // a second scan may be writing too: never half a file
+        // a second scan may be writing too: never half a file
+        let _ = write_atomic(f, &b);
     }
 
     sort_tracks(&mut out);
@@ -710,7 +714,8 @@ async fn cover_art(
     })
     .await
     .ok()
-    .flatten() // offline is the normal case: no art is not an error
+    // offline is the normal case: no art is not an error
+    .flatten()
 }
 
 /// **Command.** Lyrics for a track, from the cache or from LRCLIB. See [`online::fetch_lyrics`].
@@ -1081,7 +1086,8 @@ fn init_now_playing(app: &AppHandle) -> Option<MediaControls> {
             MediaControlEvent::Toggle => "toggle",
             MediaControlEvent::Next => "next",
             MediaControlEvent::Previous => "prev",
-            _ => return, // seek, volume, shuffle: not wired up
+            // seek, volume, shuffle: not wired up
+            _ => return,
         };
         let _ = handle.emit("media_key", key);
     }) {
@@ -1116,7 +1122,8 @@ fn set_now_playing(
             title: title.as_deref(),
             artist: artist.as_deref(),
             album: album.as_deref(),
-            cover_url: None, // cover art needs a file URL on MPRIS and a data URL elsewhere; skipped
+            // cover art needs a file URL on MPRIS and a data URL elsewhere; skipped
+            cover_url: None,
             duration: None,
         });
         let playback = match (title.is_some(), playing) {
@@ -1276,7 +1283,8 @@ mod tests {
             ("New Song", Some("New Band"), Some("New Record"), Some("Various"))
         );
         assert_eq!((t.year, t.track_no, t.disc), (Some(2024), Some(7), Some(2)));
-        assert_eq!(read_track(&p).title, "New Song"); // it landed in the file, not just the return value
+        // it landed in the file, not just the return value
+        assert_eq!(read_track(&p).title, "New Song");
 
         // None removes: the field reads back empty, the rest stay
         let t = write_tags_at(&p, tags(None)).unwrap();
@@ -1358,10 +1366,14 @@ mod tests {
     #[test]
     fn parses_progress() {
         assert_eq!(progress_frac("PLINTH_PROGRESS 50 200 NA"), Some(0.25));
-        assert_eq!(progress_frac("PLINTH_PROGRESS 50 NA 100"), Some(0.5)); // falls back to estimate
-        assert_eq!(progress_frac("PLINTH_PROGRESS 5 NA NA"), None); // total unknown
-        assert_eq!(progress_frac("PLINTH_PROGRESS 300 200 NA"), Some(1.0)); // clamped
-        assert_eq!(progress_frac("/music/PLINTH_PROGRESS.m4a"), None); // a path is not progress
+        // falls back to estimate
+        assert_eq!(progress_frac("PLINTH_PROGRESS 50 NA 100"), Some(0.5));
+        // total unknown
+        assert_eq!(progress_frac("PLINTH_PROGRESS 5 NA NA"), None);
+        // clamped
+        assert_eq!(progress_frac("PLINTH_PROGRESS 300 200 NA"), Some(1.0));
+        // a path is not progress
+        assert_eq!(progress_frac("/music/PLINTH_PROGRESS.m4a"), None);
     }
 
     #[test]
@@ -1371,10 +1383,12 @@ mod tests {
         assert_eq!(n("12 - 3Hunna (Remix).mp3"), Some(12));
         assert_eq!(n("7. Song.mp3"), Some(7));
         assert_eq!(n("03_Song.mp3"), Some(3));
-        assert_eq!(n("2 Chainz.mp3"), Some(2)); // ponytail: ambiguous with a title, accepted
+        // ponytail: ambiguous with a title, accepted
+        assert_eq!(n("2 Chainz.mp3"), Some(2));
         assert_eq!(n("1999.mp3"), None);
         assert_eq!(n("Song.mp3"), None);
-        assert_eq!(n("2024 Mix.mp3"), None); // 4 digits = a year, not a track
+        // 4 digits = a year, not a track
+        assert_eq!(n("2024 Mix.mp3"), None);
     }
 
     #[test]
@@ -1437,11 +1451,13 @@ mod tests {
         write_online_at(&p, Some(art.clone()), Some(lyrics)).unwrap();
 
         let t = read_track(&p);
-        assert_eq!((t.title.as_str(), t.artist.as_deref()), ("Song", Some("Band"))); // tags it had survive
+        // tags it had survive
+        assert_eq!((t.title.as_str(), t.artist.as_deref()), ("Song", Some("Band")));
         let f = lofty::read_from_path(&p).unwrap();
         let tag = f.primary_tag().unwrap();
         let front: Vec<_> = tag.pictures().iter().filter(|p| p.pic_type() == lofty::picture::PictureType::CoverFront).collect();
-        assert_eq!((tag.pictures().len(), front.len()), (2, 1)); // the new front cover and the old back one
+        // the new front cover and the old back one
+        assert_eq!((tag.pictures().len(), front.len()), (2, 1));
         assert_eq!(front[0].data(), art.as_slice());
         // plain wins over the LRC lines, and it reads back
         assert_eq!(tag.get_string(ItemKey::UnsyncLyrics), Some("hi\nthere"));
@@ -1467,18 +1483,22 @@ mod tests {
     fn playlists_round_trip() {
         let dir = std::env::temp_dir().join("plinth_playlists_round_trip");
         let _ = std::fs::remove_dir_all(&dir);
-        let p = dir.join("playlists.json"); // dir doesn't exist yet: write must create it
-        assert_eq!(read_playlists(&p).unwrap(), vec![]); // missing file = empty
+        // dir doesn't exist yet: write must create it
+        let p = dir.join("playlists.json");
+        // missing file = empty
+        assert_eq!(read_playlists(&p).unwrap(), vec![]);
         let want = vec![Playlist {
             id: "1".into(),
             name: "Late Night Study".into(),
-            tracks: vec!["a.mp3".into(), "a.mp3".into()], // duplicates are allowed
+            // duplicates are allowed
+            tracks: vec!["a.mp3".into(), "a.mp3".into()],
             rules: None,
         }];
         write_playlists(&p, &want).unwrap();
         assert_eq!(read_playlists(&p).unwrap(), want);
         std::fs::write(&p, b"not json").unwrap();
-        assert!(read_playlists(&p).is_err()); // damaged file must not read as empty
+        // damaged file must not read as empty
+        assert!(read_playlists(&p).is_err());
     }
 
     #[test]
