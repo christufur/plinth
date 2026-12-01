@@ -843,19 +843,29 @@ fn find_cover(path: &Path) -> Option<String> {
     None
 }
 
+/// A user playlist, as stored in `playlists.json`.
 #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
 struct Playlist {
+    /// A unique ID chosen by the frontend.
     id: String,
+    /// The name shown to the user.
     name: String,
+    /// Track paths in playlist order. The same path may appear more than once.
     tracks: Vec<String>,
-    // a smart playlist's rules; kept as JSON because the frontend owns their shape. Old
-    // playlists have none, and a plain one stays without the key so the file reads as before
+    /// A smart playlist's rules, or `None` for a plain playlist.
+    ///
+    /// Kept as raw JSON because the frontend owns their shape. Playlists saved before rules
+    /// existed load without them, and a plain playlist is saved without the key at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rules: Option<serde_json::Value>,
 }
 
-// missing file = first run = return no playlists; a damaged file is
-//an error so a save can't overwrite it
+/// Reads the playlists file at `path`. A missing file is the first run and gives no playlists.
+///
+/// # Errors
+///
+/// When the file exists but cannot be read or parsed. This is an error rather than an empty list
+/// so the next save cannot overwrite the user's playlists.
 fn read_playlists(path: &Path) -> Result<Vec<Playlist>, String> {
     match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -864,8 +874,10 @@ fn read_playlists(path: &Path) -> Result<Vec<Playlist>, String> {
     }
 }
 
-//write a .tmp file then rename, so in case of a crash, it can't leave
-//half a file on disk
+/// Saves `playlists` to `path`, creating its folder if needed.
+///
+/// It writes `playlists.json.tmp` and then renames it over the real file, so a crash mid-write
+/// cannot leave a half-written file behind.
 fn write_playlists(path: &Path, playlists: &[Playlist]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -876,48 +888,55 @@ fn write_playlists(path: &Path, playlists: &[Playlist]) -> Result<(), String> {
     std::fs::rename(tmp, path).map_err(|e| format!("Failed to rename playlists.json.tmp to playlists.json: {e}"))
 }
 
+/// The path of `playlists.json` in the app data folder.
 fn playlists_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("playlists.json"))
 }
 
-//load playlists.json from the app data directory
+/// **Command.** Loads the user's playlists. See [`read_playlists`].
 #[tauri::command]
 fn load_playlists(app: AppHandle) -> Result<Vec<Playlist>, String> {
     read_playlists(&playlists_file(&app)?)
 }
 
-//save playlists.json to the app data directory
+/// **Command.** Saves the user's playlists, replacing all of them. See [`write_playlists`].
 #[tauri::command]
 fn save_playlists(app: AppHandle, playlists: Vec<Playlist>) -> Result<(), String> {
    write_playlists(&playlists_file(&app)?, &playlists)
 }
 
+/// **Command.** Plays a file now. See [`player::Cmd::Play`].
 #[tauri::command]
 fn play(path: String, a: State<Audio>) {
     send(&a, player::Cmd::Play(path))
 }
 
-// queue the next track behind the playing one so it starts with no gap; no path just cancels
+/// **Command.** Stages the next track behind the playing one so it starts with no gap; `None`
+/// cancels the staged track. See [`player::Cmd::Preload`].
 #[tauri::command]
 fn preload(path: Option<String>, a: State<Audio>) {
     send(&a, player::Cmd::Preload(path))
 }
 
+/// **Command.** Pauses playback.
 #[tauri::command]
 fn pause(a: State<Audio>) {
     send(&a, player::Cmd::Pause)
 }
 
+/// **Command.** Resumes paused playback.
 #[tauri::command]
 fn resume(a: State<Audio>) {
     send(&a, player::Cmd::Resume)
 }
 
+/// **Command.** Jumps to `secs` seconds into the current track.
 #[tauri::command]
 fn seek(secs: f64, a: State<Audio>) {
     send(&a, player::Cmd::Seek(secs))
 }
 
+/// **Command.** Sets the volume, from `0.0` (silent) to `1.0` (full).
 #[tauri::command]
 fn set_volume(vol: f32, a: State<Audio>) {
     send(&a, player::Cmd::Volume(vol))
