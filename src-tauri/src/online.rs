@@ -315,7 +315,8 @@ pub async fn fetch_lyrics(
     let tags_artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
     let (artist, title) = names(t, artist, title);
     if artist.trim().is_empty() || title.trim().is_empty() {
-        return Ok(None); // nothing to look it up by
+        // nothing to look it up by
+        return Ok(None);
     }
     let k = key(&[&tags_artist, &t.title, t.album.as_deref().unwrap_or("")]);
     if let Some(e) = read_entry(base, &k) {
@@ -426,7 +427,8 @@ pub async fn fetch_cover(
 ) -> Result<Option<String>, String> {
     let Some(album) = t.album.clone().filter(|a| !a.trim().is_empty()) else {
         let (artist, title) = names(t, artist, title);
-        return recording_cover(base, &artist, &title).await; // a stray download has no album to look up
+        // a stray download has no album to look up
+        return recording_cover(base, &artist, &title).await;
     };
     let tag_artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
     if tag_artist.trim().is_empty() {
@@ -453,7 +455,8 @@ pub async fn fetch_cover(
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     }
-    let _ = std::fs::write(&file, &bytes); // still show it this time even if it can't be cached
+    // still show it this time even if it can't be cached
+    let _ = std::fs::write(&file, &bytes);
     Ok(Some(data_url(&bytes)))
 }
 
@@ -556,9 +559,11 @@ mod tests {
         let now = 1_800_000_000;
         assert!(miss_fresh(now, now));
         assert!(miss_fresh(now - MISS_TTL + 1, now));
-        assert!(!miss_fresh(now - MISS_TTL, now)); // exactly a week old: due again
+        // exactly a week old: due again
+        assert!(!miss_fresh(now - MISS_TTL, now));
         assert!(!miss_fresh(now - MISS_TTL - 60, now));
-        assert!(miss_fresh(now + 60, now)); // a clock that went backwards is not a stampede
+        // a clock that went backwards is not a stampede
+        assert!(miss_fresh(now + 60, now));
     }
 
     #[test]
@@ -566,7 +571,8 @@ mod tests {
         let dir = std::env::temp_dir().join("plinth_lyrics_cache_test");
         let _ = std::fs::remove_dir_all(&dir);
         let k = key(&["Band", "Song", "Record"]);
-        assert!(read_entry(&dir, &k).is_none()); // nothing cached yet: a lookup is due
+        // nothing cached yet: a lookup is due
+        assert!(read_entry(&dir, &k).is_none());
         write_entry(&dir, &k, &Lyrics::default()).unwrap();
         let e = read_entry(&dir, &k).unwrap();
         assert!(!e.lyrics.found());

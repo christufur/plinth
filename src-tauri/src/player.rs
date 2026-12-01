@@ -172,7 +172,8 @@ pub fn spawn(app: AppHandle) -> Sender<Cmd> {
                         continue;
                     };
                     duration = secs;
-                    player.clear(); // also throws away a staged track
+                    // also throws away a staged track
+                    player.clear();
                     preloaded = None;
                     player.append(src);
                     player.play();
@@ -267,15 +268,18 @@ mod tests {
         let (mut src, _, started) = staged(false);
         assert!(!started.load(Ordering::SeqCst));
         assert_eq!(src.next(), Some(0.5));
-        assert!(started.load(Ordering::SeqCst)); // the tick takes this as "the next track is on"
+        // the tick takes this as "the next track is on"
+        assert!(started.load(Ordering::SeqCst));
         assert_eq!(src.next(), Some(0.5));
     }
 
     #[test]
     fn cancelled_source_ends_at_once_without_being_announced() {
         let (mut src, _, started) = staged(true);
-        assert_eq!(src.next(), None); // the player moves on, so the usual track_ended path runs
-        assert!(!started.load(Ordering::SeqCst)); // and it is never mistaken for a gapless switch
+        // the player moves on, so the usual track_ended path runs
+        assert_eq!(src.next(), None);
+        // and it is never mistaken for a gapless switch
+        assert!(!started.load(Ordering::SeqCst));
     }
 
     // a cancel that lands a moment after the hand-over must not cut the playing track short
@@ -283,7 +287,8 @@ mod tests {
     fn a_late_cancel_leaves_a_started_source_alone() {
         let (mut src, cancel, started) = staged(false);
         assert_eq!(src.next(), Some(0.5));
-        cancel.store(true, Ordering::SeqCst); // the queue moved on, but this one is already playing
+        // the queue moved on, but this one is already playing
+        cancel.store(true, Ordering::SeqCst);
         assert!(started.load(Ordering::SeqCst));
         assert_eq!(src.next(), Some(0.5));
     }
@@ -301,7 +306,8 @@ mod tests {
         // a tone at around full scale, so a zero sample can only come from a gap in the output
         fn wav(path: &std::path::Path, hz: f64) {
             const RATE: u32 = 48_000;
-            let samples: Vec<i16> = (0..RATE / 20) // 50 ms
+            // 50 ms of samples
+            let samples: Vec<i16> = (0..RATE / 20)
                 .map(|i| ((i as f64 / RATE as f64 * hz * std::f64::consts::TAU).sin() * 30_000.0) as i16)
                 .collect();
             let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -309,13 +315,19 @@ mod tests {
             out.extend(b"RIFF");
             out.extend((36 + data.len() as u32).to_le_bytes());
             out.extend(b"WAVEfmt ");
-            out.extend(16u32.to_le_bytes()); // fmt chunk size
-            out.extend(1u16.to_le_bytes()); // PCM
-            out.extend(1u16.to_le_bytes()); // mono
+            // fmt chunk size
+            out.extend(16u32.to_le_bytes());
+            // PCM
+            out.extend(1u16.to_le_bytes());
+            // mono
+            out.extend(1u16.to_le_bytes());
             out.extend(RATE.to_le_bytes());
-            out.extend((RATE * 2).to_le_bytes()); // bytes per second
-            out.extend(2u16.to_le_bytes()); // block align
-            out.extend(16u16.to_le_bytes()); // bits per sample
+            // bytes per second
+            out.extend((RATE * 2).to_le_bytes());
+            // block align
+            out.extend(2u16.to_le_bytes());
+            // bits per sample
+            out.extend(16u16.to_le_bytes());
             out.extend(b"data");
             out.extend((data.len() as u32).to_le_bytes());
             out.extend(data);
