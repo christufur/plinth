@@ -158,17 +158,34 @@ fn filename_number(path: &Path) -> Option<u32> {
     (!digits.is_empty() && digits.len() <= 3 && sep).then(|| digits.parse().ok()).flatten()
 }
 
-/// Tag values to write; `None` removes that tag.
+/// The editable tags for [`write_tags_at`]. Each field replaces the file's tag; `None` removes it.
 struct Tags {
+    /// Title.
     title: Option<String>,
+    /// Track artist.
     artist: Option<String>,
+    /// Album.
     album: Option<String>,
+    /// Album artist.
     album_artist: Option<String>,
+    /// Release year; must fit in a `u16`.
     year: Option<u32>,
+    /// Track number.
     track_no: Option<u32>,
+    /// Disc number.
     disc: Option<u32>,
 }
 
+/// Writes `t` into the primary tag of the audio file at `path` and returns the file re-read as a
+/// [`Track`].
+///
+/// A file with no tag yet gets one of its format's usual kind (ID3v2 for MP3, Vorbis comments for
+/// FLAC, and so on). Other tags in the file are left alone.
+///
+/// # Errors
+///
+/// When the path is not a file, is not an audio file by extension, cannot be parsed, cannot
+/// hold tags, or cannot be saved, or when the year does not fit in a `u16`.
 fn write_tags_at(path: &Path, t: Tags) -> Result<Track, String> {
     use lofty::{config::WriteOptions, file::AudioFile, prelude::*, tag::{items::Timestamp, Tag}};
     if !path.is_file() {
@@ -223,8 +240,17 @@ fn write_tags_at(path: &Path, t: Tags) -> Result<Track, String> {
     Ok(read_track(path))
 }
 
-/// Adds fetched art and lyrics to the tags, leaving every other field as it is. Front cover replaces
-/// the current front cover only; lyrics prefer the plain text, falling back to the LRC lines.
+/// Embeds fetched art and lyrics into the audio file at `path`, leaving every other tag as it is.
+///
+/// - `art` replaces the file's front cover. Any other pictures (a back cover, say) are kept.
+/// - `lyrics` stores the plain text if there is any, else the synced LRC text. ID3v2 files get it
+///   in the unsynchronised-lyrics frame, other formats in their lyrics field.
+///
+/// Passing `None` for both still re-saves the file but changes nothing.
+///
+/// # Errors
+///
+/// When the path is not a file, is not an audio file, or cannot be read or saved.
 fn write_online_at(path: &Path, art: Option<Vec<u8>>, lyrics: Option<online::Lyrics>) -> Result<(), String> {
     use lofty::{
         config::WriteOptions,
@@ -264,6 +290,10 @@ fn write_online_at(path: &Path, art: Option<Vec<u8>>, lyrics: Option<online::Lyr
         .map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 
+/// **Command.** Writes the tag editor's fields into a file and returns the updated [`Track`].
+///
+/// Strings are trimmed, and a blank one removes that tag, so the editor can send its text boxes
+/// as they are. Numbers set to `None` are removed too. See [`write_tags_at`] for the errors.
 #[tauri::command]
 async fn write_tags(
     path: String,
@@ -293,6 +323,8 @@ async fn write_tags(
         .map_err(|e| e.to_string())?
 }
 
+/// Makes sure yt-dlp and ffmpeg are installed under `<app data>/libs`, downloading them on first
+/// use, and returns the path to the yt-dlp executable.
 async fn ensure_binaries(app: &AppHandle) -> Result<PathBuf, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let libs_dir = base.join("libs");
@@ -311,9 +343,14 @@ async fn ensure_binaries(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(binary)
 }
 
+/// Marks yt-dlp's progress lines on stdout, so they can be told apart from the final file path.
 const PROGRESS_TAG: &str = "PLINTH_PROGRESS";
 
-/// Parses "PLINTH_PROGRESS <downloaded> <total> <estimate>" into 0..=1. "NA" fields are unknown.
+/// Parses a progress line, `PLINTH_PROGRESS <downloaded> <total> <estimate>`, into a fraction in
+/// `0.0..=1.0`.
+///
+/// yt-dlp writes `NA` for a value it does not know. The exact total is used when known, else the
+/// estimate. Returns `None` for any other line, or when neither total is known.
 fn progress_frac(line: &str) -> Option<f64> {
     let mut it = line.strip_prefix(PROGRESS_TAG)?.split_whitespace().map(|v| v.parse::<f64>().ok());
     let (done, total, est) = (it.next()??, it.next().flatten(), it.next().flatten());
@@ -321,6 +358,18 @@ fn progress_frac(line: &str) -> Option<f64> {
     Some((done / total).clamp(0.0, 1.0))
 }
 
+/// **Command.** Downloads the audio of a web page (anything yt-dlp supports) as an M4A file and
+/// returns it as a [`Track`].
+///
+/// The file is saved in `dir` (the user's library folder) or, without one, in
+/// `<app data>/downloads`, named after the video's title, with its metadata and thumbnail
+/// embedded. yt-dlp and ffmpeg are fetched on first use (see [`ensure_binaries`]). While it runs,
+/// `download_progress` events carry the progress as a fraction from `0.0` to `1.0`.
+///
+/// # Errors
+///
+/// When the URL is not `http(s)`, the tools cannot be installed, yt-dlp fails (its stderr is
+/// included), or it finishes without naming the file it wrote.
 #[tauri::command]
 async fn download_audio(
     app: AppHandle,
