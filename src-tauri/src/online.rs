@@ -117,41 +117,55 @@ fn lucene(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// The credit and title to look up by: the frontend's cleaned names when it sent any, the tags
-/// otherwise. A download's tags are the video's own words, which no lyric sheet or search matches.
+/// The `(artist, title)` to search by.
+///
+/// The frontend's cleaned-up names win when given and not blank, each on its own; otherwise the
+/// tags are used (album artist before artist). This matters for downloads, whose tags are the
+/// video's own title, which no lyric sheet or search would match. The artist is empty when there
+/// is none anywhere.
 fn names(t: &Track, artist: Option<&str>, title: Option<&str>) -> (String, String) {
     let own = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let artist = own(artist).or_else(|| t.album_artist.clone().or(t.artist.clone())).unwrap_or_default();
     (artist, own(title).unwrap_or_else(|| t.title.clone()))
 }
 
-/// The MusicBrainz release search: quoting keeps "AC/DC" or "Greatest Hits: 2" from changing what
+/// The MusicBrainz query for an album by an artist. Quoting keeps "AC/DC" or "Greatest Hits: 2" from changing what
 /// the query means.
 fn release_query(artist: &str, album: &str) -> String {
     format!("release:\"{}\" AND artist:\"{}\"", lucene(album), lucene(artist))
 }
 
-/// The recording search for art: a track with no album tag has no release to look up, only a song.
+/// The MusicBrainz query for a song by an artist, used for art when a track has no album tag.
 fn recording_query(artist: &str, title: &str) -> String {
     format!("recording:\"{}\" AND artist:\"{}\"", lucene(title), lucene(artist))
 }
 
-/// Cover cache key for a song with no album: its credit and cleaned title, framed apart from an
-/// album of the same name so a stray download never stands in for that album's art.
+/// The cover cache key for a song with no album, from its artist and title.
+///
+/// It is framed apart from album keys, so a song named like an album never shares that album's
+/// cached art.
 fn recording_key(artist: &str, title: &str) -> String {
     key(&["recording", artist, title])
 }
 
-/// The bytes' own picture type: cover art archive answers JPEG, but the tag must say what is there.
+/// The image type of `bytes`: PNG if they start with the PNG signature, otherwise JPEG.
+///
+/// The Cover Art Archive answers JPEG, but a tag's picture must state its real type.
 pub fn image_mime(bytes: &[u8]) -> MimeType {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { MimeType::Png } else { MimeType::Jpeg }
 }
 
+/// The image `bytes` as a base64 `data:` URL the webview can show directly.
 pub fn data_url(bytes: &[u8]) -> String {
     let mime = if image_mime(bytes) == MimeType::Png { "image/png" } else { "image/jpeg" };
     format!("data:{mime};base64,{}", STANDARD.encode(bytes))
 }
 
+/// The shared HTTP client, built on first use with [`TIMEOUT`] and [`UA`].
+///
+/// # Errors
+///
+/// When the client could not be built; the error is remembered and returned on every call.
 fn http() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
@@ -167,9 +181,15 @@ fn http() -> Result<&'static reqwest::Client, String> {
         .map_err(Clone::clone)
 }
 
-/// A GET answer, or None for 404: the service saying it has nothing, not an error. MusicBrainz
-/// answers 503 when it is busy, which is "come back in a moment": that earns a few retries, at the
-/// delay it asks for.
+/// Sends a GET request and returns the successful response, or `None` for a 404, which the
+/// services use to say they have nothing.
+///
+/// A 503 (MusicBrainz is busy) is retried up to twice, after the `Retry-After` delay it asks for
+/// (2 seconds if it gives none, 5 at most).
+///
+/// # Errors
+///
+/// When the request fails or ends in any other non-success status.
 async fn get(url: &str) -> Result<Option<reqwest::Response>, String> {
     let mut attempt = 0;
     loop {
@@ -195,7 +215,10 @@ async fn get(url: &str) -> Result<Option<reqwest::Response>, String> {
     }
 }
 
-/// MusicBrainz allows one request a second; this takes a turn and holds it until the second is up.
+/// Waits for a turn to call MusicBrainz or the Cover Art Archive, which allow one request a second.
+///
+/// Calls are serialized through a global lock, and each one waits until a second has passed since
+/// the previous call's turn.
 async fn slot() {
     static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
     let mut last = LAST.lock().await;
