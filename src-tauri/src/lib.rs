@@ -690,9 +690,12 @@ fn cached(cache_file: &Path, root: &Path) -> Vec<Track> {
     out
 }
 
-/// Cover as a data URL: embedded picture first, else a cover/folder/front image beside the file, else
-/// whatever was fetched online for its album. `artist` and `title` are the cleaned names the look-up
-/// used, so art fetched for an album-less download is found again without a request.
+/// **Command.** A track's cover art as a `data:` URL, from local sources only; never the network.
+///
+/// It tries, in order: the picture embedded in the file (see [`find_cover`]), an image beside the
+/// file, and art fetched earlier by [`fetch_cover`]. `artist` and `title` are the cleaned names
+/// that look-up used, so art fetched for a download with no album tag is found again. `None` when
+/// there is no art anywhere.
 #[tauri::command]
 async fn cover_art(
     app: AppHandle,
@@ -710,9 +713,15 @@ async fn cover_art(
     .flatten() // offline is the normal case: no art is not an error
 }
 
-/// Lyrics for a track from LRCLIB, cached in app data (a miss included, for a week). Offline is not
-/// an error: the caller gets None and simply shows no lyrics. `artist` and `title` are the
-/// frontend's cleaned names, sent when the tags are only a video title; the tags are the fallback.
+/// **Command.** Lyrics for a track, from the cache or from LRCLIB. See [`online::fetch_lyrics`].
+///
+/// `artist` and `title` are the frontend's cleaned-up names, sent when the tags are only a video
+/// title; the tags are used otherwise. `Ok(None)` means no lyrics were found.
+///
+/// # Errors
+///
+/// When the request fails (offline, for instance) or the answer cannot be cached. The frontend
+/// treats that as "no lyrics".
 #[tauri::command]
 async fn fetch_lyrics(
     app: AppHandle,
@@ -725,8 +734,8 @@ async fn fetch_lyrics(
     online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await
 }
 
-/// Lyrics already cached for a track, with no request made: what the panel shows when online look-ups
-/// are switched off.
+/// **Command.** Lyrics already cached for a track, with no request made. The lyrics panel uses
+/// this when online look-ups are switched off.
 #[tauri::command]
 async fn cached_lyrics(app: AppHandle, path: String) -> Result<Option<online::Lyrics>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -736,8 +745,11 @@ async fn cached_lyrics(app: AppHandle, path: String) -> Result<Option<online::Ly
         .map_err(|e| e.to_string())
 }
 
-/// Album art from the Cover Art Archive, cached per album and returned as a data URL. A track with
-/// no album tag is searched by recording instead, with the same cleaned names as the lyrics.
+/// **Command.** Album art from MusicBrainz and the Cover Art Archive, as a `data:` URL. See
+/// [`online::fetch_cover`].
+///
+/// A track with no album tag is searched for by song instead, using `artist` and `title` (the
+/// same cleaned names as [`fetch_lyrics`]). `Ok(None)` means no art was found.
 #[tauri::command]
 async fn fetch_cover(
     app: AppHandle,
@@ -750,15 +762,17 @@ async fn fetch_cover(
     online::fetch_cover(&base, &t, artist.as_deref(), title.as_deref()).await
 }
 
-/// What the online cache holds for the tag editor's "Save into file" button.
+/// The answer of [`cached_online`]: which fetched items are cached for a track.
 #[derive(serde::Serialize)]
 struct Cached {
+    /// Fetched cover art is cached.
     art: bool,
+    /// Fetched lyrics are cached.
     lyrics: bool,
 }
 
-/// What the online cache holds for a track, so the editor only offers "Save into file" when there
-/// is something to save. Reading the cache never touches the network.
+/// **Command.** Which fetched items the online cache holds for a track, so the tag editor only
+/// offers "Save into file" when there is something to save. Never touches the network.
 #[tauri::command]
 async fn cached_online(app: AppHandle, path: String) -> Result<Cached, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -771,8 +785,14 @@ async fn cached_online(app: AppHandle, path: String) -> Result<Cached, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Embeds the cached art and lyrics into the file itself. Only ever on an explicit click: fetching
-/// alone never writes a track.
+/// **Command.** Embeds the cached art and lyrics into the file itself (see [`write_online_at`])
+/// and returns the re-read [`Track`].
+///
+/// Only called on an explicit click in the tag editor; fetching alone never writes to a file.
+///
+/// # Errors
+///
+/// When nothing has been fetched for the track yet, or the file cannot be written.
 #[tauri::command]
 async fn save_online_tags(app: AppHandle, path: String) -> Result<Track, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -790,6 +810,10 @@ async fn save_online_tags(app: AppHandle, path: String) -> Result<Track, String>
     .map_err(|e| e.to_string())?
 }
 
+/// Cover art stored with the file at `path`, as a `data:` URL.
+///
+/// It tries the front cover embedded in the file's tags (or, failing that, its first picture),
+/// then a JPEG or PNG in the same folder whose name starts with `cover`, `folder` or `front`.
 fn find_cover(path: &Path) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use lofty::{picture::PictureType, prelude::*};
