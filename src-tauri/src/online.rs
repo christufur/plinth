@@ -228,14 +228,17 @@ async fn slot() {
     *last = Some(tokio::time::Instant::now());
 }
 
+/// The lyrics cache file for key `k`: `<base>/lyrics/<k>.json`.
 fn entry_file(base: &Path, k: &str) -> PathBuf {
     base.join("lyrics").join(format!("{k}.json"))
 }
 
+/// The cached lyrics [`Entry`] for key `k`, or `None` if there is none or it cannot be parsed.
 fn read_entry(base: &Path, k: &str) -> Option<Entry> {
     serde_json::from_slice(&std::fs::read(entry_file(base, k)).ok()?).ok()
 }
 
+/// Caches `lyrics` under key `k`. Empty lyrics are saved as a miss, stamped with the current time.
 fn write_entry(base: &Path, k: &str, lyrics: &Lyrics) -> Result<(), String> {
     let file = entry_file(base, k);
     if let Some(dir) = file.parent() {
@@ -246,18 +249,20 @@ fn write_entry(base: &Path, k: &str, lyrics: &Lyrics) -> Result<(), String> {
     std::fs::write(&file, bytes).map_err(|e| format!("Could not cache lyrics: {e}"))
 }
 
+/// The cover cache file for an album: `<base>/covers/<key>.jpg`.
 fn cover_file(base: &Path, artist: &str, album: &str) -> PathBuf {
     base.join("covers").join(format!("{}.jpg", key(&[artist, album])))
 }
 
-/// A song's own art, where one with no album tag keeps it: filed under its cleaned names.
+/// The cover cache file for a song with no album, keyed by [`recording_key`].
 fn recording_file(base: &Path, artist: &str, title: &str) -> PathBuf {
     base.join("covers").join(format!("{}.jpg", recording_key(artist, title)))
 }
 
-/// Cached art for a track, as the data URL the webview takes. Never touches the network: this is
-/// what `cover_art` falls back to when the file and its folder have nothing. An album-less track
-/// reads its recording's cache, which is keyed by the same cleaned names the look-up used.
+/// Cached art for a track as a `data:` URL, without touching the network.
+///
+/// A track with an album reads the album's cache (it needs an artist tag too). One without reads
+/// its song's cache, keyed by the same names [`fetch_cover`] searched with (see [`names`]).
 pub fn cached_cover(base: &Path, t: &Track, artist: Option<&str>, title: Option<&str>) -> Option<String> {
     match t.album.as_ref().filter(|a| !a.trim().is_empty()) {
         Some(album) => {
@@ -271,7 +276,9 @@ pub fn cached_cover(base: &Path, t: &Track, artist: Option<&str>, title: Option<
     }
 }
 
-/// What the cache already holds for a track: fetched art bytes and lyrics, either or neither.
+/// The fetched art bytes and lyrics the cache holds for a track, either or neither.
+///
+/// Art is only found for a track with an artist and album tag. Used to embed them into the file.
 pub fn cached(base: &Path, t: &Track) -> (Option<Vec<u8>>, Option<Lyrics>) {
     let artist = t.album_artist.clone().or(t.artist.clone());
     let art = artist
@@ -281,17 +288,24 @@ pub fn cached(base: &Path, t: &Track) -> (Option<Vec<u8>>, Option<Lyrics>) {
     (art, cached_lyrics(base, t))
 }
 
-/// Lyrics the cache already holds, never the network: the panel's answer when online look-ups are
-/// off. A remembered miss reads as nothing, since there is no lookup to save it for.
+/// Lyrics the cache holds for a track, without touching the network. A remembered miss, or a
+/// track with no artist tag, gives `None`.
 pub fn cached_lyrics(base: &Path, t: &Track) -> Option<Lyrics> {
     let artist = t.album_artist.clone().or(t.artist.clone())?;
     let k = key(&[&artist, &t.title, t.album.as_deref().unwrap_or("")]);
     read_entry(base, &k).map(|e| e.lyrics).filter(Lyrics::found)
 }
 
-/// Lyrics for a track, from the cache unless they are missing or were missing long enough to retry.
-/// The override names only steer the search: the cache stays keyed by the tags, so the tag editor's
-/// "Save into file" reads back whatever this fetched.
+/// Lyrics for a track: from the cache when it has them or a recent miss, otherwise from LRCLIB,
+/// whose answer (found or not) is then cached.
+///
+/// `artist` and `title` override the tags for the search only (see [`names`]). The cache stays
+/// keyed by the tags, so [`cached`] finds what this fetched. `Ok(None)` means no lyrics, including
+/// when there is no artist or title to search by.
+///
+/// # Errors
+///
+/// When the request fails or the answer cannot be cached.
 pub async fn fetch_lyrics(
     base: &Path,
     t: &Track,
@@ -316,21 +330,30 @@ pub async fn fetch_lyrics(
     write_entry(base, &k, &found)?;
     Ok(found.found().then_some(found))
 }
-/// The text answer from one LRCLIB record; blank fields are the same as none.
+/// The [`Lyrics`] in one LRCLIB record, trimmed, with blank fields read as missing.
 fn lyrics_of(r: Lrclib) -> Lyrics {
     let clean = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     Lyrics { synced: clean(r.synced), plain: clean(r.plain) }
 }
 
+/// One record in an LRCLIB answer, from `/api/get` or each hit of `/api/search`.
 #[derive(Deserialize)]
 struct Lrclib {
+    /// LRC-format lyrics.
     #[serde(rename = "syncedLyrics")]
     synced: Option<String>,
+    /// Plain-text lyrics.
     #[serde(rename = "plainLyrics")]
     plain: Option<String>,
+    /// The recording's length in seconds.
     duration: Option<f64>,
 }
 
+/// Looks lyrics up on LRCLIB, returning empty [`Lyrics`] when there are none.
+///
+/// It first asks `/api/get` for an exact match on artist, title, album and length (`secs`). Failing
+/// that it searches for `"<artist> <title>"` and takes the first hit within two seconds of
+/// `secs`, so a cover or a different mix is not taken for this recording.
 async fn lrclib(artist: &str, title: &str, album: Option<&str>, secs: f64) -> Result<Lyrics, String> {
     let url = format!(
         "https://lrclib.net/api/get?artist_name={}&track_name={}&album_name={}&duration={}",
