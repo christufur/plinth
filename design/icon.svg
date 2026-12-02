@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- macOS grid: 824px body with 100px margin -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#1c1c1c"/>
+  <!-- record resting on the plinth; grooves are filled rings so every rasterizer draws them -->
+  <circle cx="512" cy="448" r="220" fill="#f0f0f0"/>
+  <circle cx="512" cy="448" r="190" fill="#d1d5db"/>
+  <circle cx="512" cy="448" r="186" fill="#f0f0f0"/>
+  <circle cx="512" cy="448" r="158" fill="#d1d5db"/>
+  <circle cx="512" cy="448" r="154" fill="#f0f0f0"/>
+  <circle cx="512" cy="448" r="126" fill="#d1d5db"/>
+  <circle cx="512" cy="448" r="122" fill="#f0f0f0"/>
+  <circle cx="512" cy="448" r="78" fill="#1c1c1c"/>
+  <circle cx="512" cy="448" r="13" fill="#f0f0f0"/>
+  <!-- plinth -->
+  <rect x="312" y="668" width="400" height="48" rx="6" fill="#b4b4b4"/>
+  <rect x="252" y="716" width="520" height="72" rx="8" fill="#949494"/>
+</svg>
