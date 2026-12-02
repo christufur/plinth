@@ -18,15 +18,19 @@
   --text: light-dark(#111, #f0f0f0);
   --muted: light-dark(#5f6368, #b4b4b4);
   --faint: light-dark(#6b6b6b, #949494);
-  --accent: light-dark(#0066cc, #08f); /* Plinth blue; darker on white so text keeps 4.5:1 */
-  --primary: light-dark(#111, #f0f0f0); /* the one filled control, made primary by inversion */
+  /* Plinth blue; darker on white so text keeps 4.5:1 */
+  --accent: light-dark(#0066cc, #08f);
+  /* the one filled control, made primary by inversion */
+  --primary: light-dark(#111, #f0f0f0);
   --on-primary: light-dark(#fff, #000);
   --negative: light-dark(#c4242a, #e5484d);
-  --yt: light-dark(#c4302b, #ff4e45); /* YouTube red: only on the YouTube controls, so they never look like the library search */
+  /* YouTube red: only on the YouTube controls, so they never look like the library search */
+  --yt: light-dark(#c4302b, #ff4e45);
   --radius-row: 8px;
   --sidebar-w: 220px;
   --top-h: 64px;
-  --bar-h: 9rem; /* player bar: fixed so it can't jump, and the page leaves room for it */
+  /* player bar: fixed so it can't jump, and the page leaves room for it */
+  --bar-h: 9rem;
   --pad: 29px;
   --fs-title: 20px;
   --fs-small: 12px;
@@ -48,7 +52,8 @@ select {
   outline-offset: 2px;
 }
 p {
-  text-wrap: pretty; /* no lone word on the last line of a sentence */
+  /* no lone word on the last line of a sentence */
+  text-wrap: pretty;
 }
 h1,
 h2,
@@ -80,7 +85,8 @@ h3 {
   cursor: default;
 }
 .icon.on {
-  color: var(--accent); /* shuffle / favorite while on */
+  /* shuffle / favorite while on */
+  color: var(--accent);
 }
 
 /* pill buttons: one filled primary per screen, the rest outlined */
@@ -127,7 +133,8 @@ h3 {
   align-items: center;
   width: 100%;
   min-height: 28px;
-  padding: 0 20px 0 6px; /* the right side leaves room for a sort arrow past the last column */
+  /* the right side leaves room for a sort arrow past the last column */
+  padding: 0 20px 0 6px;
   border-radius: var(--radius-row);
   color: var(--muted);
 }
@@ -138,7 +145,8 @@ h3 {
   }
 }
 .row .id {
-  color: var(--text); /* only the identity column gets the full ink */
+  /* only the identity column gets the full ink */
+  color: var(--text);
 }
 button.row {
   cursor: pointer;
@@ -147,11 +155,13 @@ button.row:hover {
   background: var(--surface);
 }
 button.row.active {
-  background: color-mix(in srgb, var(--accent) 14%, transparent); /* the playing song stays marked where it is in the list */
+  /* the playing song stays marked where it is in the list */
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 button.row.active .id,
 button.row.active .num:first-child {
-  color: var(--accent); /* the playing track: its title and marker only */
+  /* the playing track: its title and marker only */
+  color: var(--accent);
 }
 .head {
   min-height: 28px;
@@ -178,7 +188,8 @@ button.row.active .num:first-child {
    Modifiers: data-tip-end hangs the bubble from the control's right edge (near the window edge); data-tip-below
    flips it underneath, for controls in the top bar that have no room above them. */
 [data-tip][data-tip][data-tip] {
-  position: relative; /* repeated to outrank controls that reset themselves with "all: unset" */
+  /* repeated to outrank controls that reset themselves with "all: unset" */
+  position: relative;
 }
 [data-tip]::before {
   content: attr(data-tip);
@@ -191,7 +202,8 @@ button.row.active .num:first-child {
   max-width: 22rem;
   padding: 4px 8px;
   border-radius: 6px;
-  background: var(--primary); /* inverted ink in either theme, so the bubble reads on any ground */
+  /* inverted ink in either theme, so the bubble reads on any ground */
+  background: var(--primary);
   color: var(--on-primary);
   box-shadow: 0 4px 12px light-dark(#0002, #0008);
   font-size: var(--fs-small);
@@ -201,18 +213,21 @@ button.row.active .num:first-child {
   overflow-wrap: anywhere;
   opacity: 0;
   visibility: hidden;
-  pointer-events: none; /* the bubble itself is never a hover target */
+  /* the bubble itself is never a hover target */
+  pointer-events: none;
   transform: translateX(-50%);
+  /* the visibility step hides once the fade is done, so it does not blink out */
   transition:
     opacity 100ms ease,
-    visibility 0s 100ms; /* hides once the fade is done, so it does not blink out */
+    visibility 0s 100ms;
 }
 [data-tip]:hover::before,
 [data-tip]:focus-visible::before,
 [data-tip]:has(:focus-visible)::before {
   opacity: 1;
   visibility: visible;
-  transition-delay: 300ms; /* the pause that keeps tips from popping on every pass of the pointer */
+  /* the pause that keeps tips from popping on every pass of the pointer */
+  transition-delay: 300ms;
 }
 [data-tip][data-tip-end]::before {
   left: auto;
@@ -236,6 +251,7 @@ nav [data-tip]::before {
 }
 @media (prefers-reduced-motion: reduce) {
   [data-tip]::before {
-    transition-duration: 0s; /* the pause stays; only the fade goes */
+    /* the pause stays; only the fade goes */
+    transition-duration: 0s;
   }
 }

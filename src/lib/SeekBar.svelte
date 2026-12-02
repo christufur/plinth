@@ -2,7 +2,8 @@
   import { player, seek, fmt } from "$lib/player.svelte";
 
   let scrubbing = $state(false);
-  let moved = false; // a press with no drag fires no change event, so it must end the scrub itself
+  // a press with no drag fires no change event, so it must end the scrub itself
+  let moved = false;
   let scrubPos = $state(0);
   let shownPos = $derived(scrubbing ? scrubPos : player.pos);
   let showLeft = $state(localStorage.getItem("timeLeft") === "1");
@@ -57,7 +58,8 @@
   }
   .time {
     flex: none;
-    min-width: 2.5rem; /* m:ss and mm:ss keep the slider still; longer times just widen it */
+    /* m:ss and mm:ss keep the slider still; longer times just widen it */
+    min-width: 2.5rem;
     font-size: var(--fs-small);
     color: var(--muted);
   }
@@ -86,7 +88,8 @@
     opacity: 0.4;
   }
   input[type="range"] {
-    accent-color: var(--accent); /* the progress is data, so it carries the blue */
+    /* the progress is data, so it carries the blue */
+    accent-color: var(--accent);
   }
   .bar {
     display: flex;

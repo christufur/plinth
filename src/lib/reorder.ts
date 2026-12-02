@@ -43,7 +43,8 @@ export const reorder: Action<HTMLElement, Params> = (handle, params) => {
   function key(e: KeyboardEvent) {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.preventDefault();
-    e.stopPropagation(); // the arrows are seek/volume keys at window level
+    // the arrows are seek/volume keys at window level
+    e.stopPropagation();
     move(clamp(p.index + (e.key === "ArrowUp" ? -1 : 1)));
   }
 

@@ -31,7 +31,8 @@
   .yt {
     display: flex;
     align-items: center;
-    flex: 1 1 auto; /* takes whatever the header has left over the search pill */
+    /* takes whatever the header has left over the search pill */
+    flex: 1 1 auto;
     gap: 8px;
     min-width: 16rem;
     height: 36px;
@@ -72,7 +73,8 @@
     padding: 0 12px;
     border: none;
     border-radius: 999px;
-    background: var(--primary); /* the action stays the app's own filled button; the red only names the box */
+    /* the action stays the app's own filled button; the red only names the box */
+    background: var(--primary);
     color: var(--on-primary);
     font-weight: 600;
     cursor: pointer;

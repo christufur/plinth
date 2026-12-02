@@ -70,10 +70,11 @@ describe("number rules", () => {
       "A Case of You",
       "So What",
     ]);
+    // one box filled reads as "at least"
     expect(titles(smartTracks(rules([rule("year", "between", "1961", "")]), lib))).toEqual([
       "Blue",
       "A Case of You",
-    ]); // one box filled reads as "at least"
+    ]);
   });
   test("duration counts seconds", () => {
     expect(titles(smartTracks(rules([rule("duration", "at least", "300")]), lib))).toEqual(["So What"]);
@@ -81,7 +82,8 @@ describe("number rules", () => {
   });
   test("a track missing the tag matches no number rule", () => {
     expect(titles(smartTracks(rules([rule("year", "at least", "0")]), lib))).not.toContain("Untagged");
-    expect(titles(smartTracks(rules([rule("duration", "at least", "0")]), lib))).not.toContain("Untagged"); // secs 0 is unread
+    // secs 0 is unread
+    expect(titles(smartTracks(rules([rule("duration", "at least", "0")]), lib))).not.toContain("Untagged");
   });
 });
 
@@ -93,7 +95,8 @@ describe("added rules", () => {
     t("Fresh", { added: daysAgo(1) }),
     t("LastMonth", { added: daysAgo(20) }),
     t("Old", { added: daysAgo(200) }),
-    t("Dateless"), // added 0: a file the backend could not date
+    // added 0: a file the backend could not date
+    t("Dateless"),
   ];
   const got = (rs: Rule[], more: Partial<SmartRules> = {}) => titles(smartTracks(rules(rs, more), dated, undefined, NOW));
 
@@ -126,7 +129,8 @@ describe("all, any and favorites", () => {
     const fav = new Set(["Blue.mp3"]);
     expect(titles(smartTracks(rules([rule("favorite", "is")]), lib, fav))).toEqual(["Blue"]);
     expect(titles(smartTracks(rules([rule("favorite", "is not", "x")]), lib, fav))).not.toContain("Blue");
-    expect(smartTracks(rules([rule("favorite", "is")]), lib)).toHaveLength(0); // no favorites yet
+    // no favorites yet
+    expect(smartTracks(rules([rule("favorite", "is")]), lib)).toHaveLength(0);
   });
   test("no rules keeps the whole library", () => {
     expect(smartTracks(rules([]), lib)).toHaveLength(4);
@@ -142,7 +146,8 @@ describe("sort and limit", () => {
   test("limit keeps the first tracks after sorting", () => {
     expect(titles(smartTracks(rules([], { sort: "duration", limit: 2 }), lib))).toEqual(["Blue", "A Case of You"]);
     expect(titles(smartTracks(rules([], { sort: "duration" }), lib))).toEqual(["Blue", "A Case of You", "So What", "Untagged"]);
-    expect(smartTracks(rules([], { limit: 9 }), lib)).toHaveLength(4); // a limit past the end keeps all
+    // a limit past the end keeps all
+    expect(smartTracks(rules([], { limit: 9 }), lib)).toHaveLength(4);
   });
   test("the library array is not sorted in place", () => {
     const before = titles(lib);

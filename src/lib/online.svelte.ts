@@ -38,7 +38,8 @@ export function ensureCover(t: Track): Promise<string | null> {
       return url;
     })
     .catch(() => {
-      asked.delete(key); // offline, most likely: the next play can ask again
+      // offline, most likely: the next play can ask again
+      asked.delete(key);
       return null;
     });
 }

@@ -20,7 +20,8 @@ function send() {
 
 // everything here lives in main; the popout only asks
 const commands: Record<string, () => unknown> = {
-  toggle, // main knows when the list ran out and a bare resume would play nothing
+  // main knows when the list ran out and a bare resume would play nothing
+  toggle,
   next: () => next(),
   prev,
   shuffle: toggleShuffle,
@@ -37,7 +38,8 @@ export function syncPopout() {
     const unlisten = [
       listen("popout_ready", () => {
         send();
-        emit("state_changed", player.state); // a new window missed the last one, so its play button would be wrong
+        // a new window missed the last one, so its play button would be wrong
+        emit("state_changed", player.state);
       }),
       listen<string>("popout_cmd", (e) => commands[e.payload]?.()),
       listen<number>("popout_volume", (e) => setVolume(e.payload)),

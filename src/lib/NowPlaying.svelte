@@ -73,7 +73,8 @@
   $effect(() => {
     const path = player.track;
     const open = lyricsOpen;
-    const on = online.enabled; // read here so flipping the switch re-answers the panel
+    // read here so flipping the switch re-answers the panel
+    const on = online.enabled;
     lyrics = null;
     loadingLyrics = false;
     if (!path || !open) return;
@@ -286,7 +287,8 @@
     display: -webkit-box;
     overflow: hidden;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2; /* the full title is in its tooltip */
+    /* the full title is in its tooltip */
+    -webkit-line-clamp: 2;
     line-clamp: 2;
     font-size: 26px;
     line-height: 1.25;
@@ -403,7 +405,8 @@
   }
   /* lyrics sit in the same scrolling slot as Up next, so the screen keeps one shape */
   .lyrics {
-    position: relative; /* a line's offsetTop is then its place in this scroller */
+    /* a line's offsetTop is then its place in this scroller */
+    position: relative;
   }
   .line {
     all: unset;

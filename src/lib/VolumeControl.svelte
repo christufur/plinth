@@ -35,7 +35,8 @@
   }
   .vol input {
     width: clamp(4rem, 9vw, 9rem);
-    accent-color: var(--muted); /* volume is a setting, not data: no blue */
+    /* volume is a setting, not data: no blue */
+    accent-color: var(--muted);
   }
   /* narrow windows, in the player bar only: the slider is the first thing the bar can spare;
      mute and the ↑/↓ keys still work, and Now Playing keeps its own */

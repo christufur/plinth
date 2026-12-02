@@ -15,19 +15,26 @@ export const player = $state({
   duration: 0,
   volume: 1,
   context: [] as string[],
-  at: -1, // index in context of the last context track played; an index, because a path can be listed twice
+  // index in context of the last context track played; an index, because a path can be listed twice
+  at: -1,
   queue: [] as string[],
-  fromQueue: false, // the playing track came from the queue, not from context[at]
-  history: [] as string[], // tracks played before the current one, oldest first
+  // the playing track came from the queue, not from context[at]
+  fromQueue: false,
+  // tracks played before the current one, oldest first
+  history: [] as string[],
   shuffle: false,
   repeat: (localStorage.getItem("repeat") ?? "off") as "off" | "all" | "one",
   canUndo: false,
 });
 
-const HISTORY = 100; // shortcut: kept in memory only, cleared on restart; persist it if people ask
-let now: string | null = null; // set at once, before the track_changed event arrives
-let started = 0; // history length when the current list began; before this, previous walks the list instead
-let returned = 0; // how many tracks at the front of the queue got there by previous, not by being queued
+// shortcut: kept in memory only, cleared on restart; persist it if people ask
+const HISTORY = 100;
+// set at once, before the track_changed event arrives
+let now: string | null = null;
+// history length when the current list began; before this, previous walks the list instead
+let started = 0;
+// how many tracks at the front of the queue got there by previous, not by being queued
+let returned = 0;
 // the next track, decoded and waiting in the audio thread behind the playing one; see syncPreload
 let staged: ReturnType<typeof nextTrack> = null;
 // `send` is false for a gapless hand-over: the audio thread is already on the track, so only the
@@ -35,7 +42,8 @@ let staged: ReturnType<typeof nextTrack> = null;
 function start(path: string, send = true) {
   if (now) player.history = [...player.history, now].slice(-HISTORY);
   now = path;
-  staged = null; // play empties the audio thread, and a hand-over has just used it up
+  // play empties the audio thread, and a hand-over has just used it up
+  staged = null;
   return send ? invoke("play", { path }) : Promise.resolve();
 }
 
@@ -81,7 +89,8 @@ listen("track_ended", () => {
 
 // gapless: hand the next track to the audio thread shortly before this one ends, so it can run
 // straight into it. Late enough that a change of mind still lands before the hand-over
-const LEAD = 5; // seconds
+// seconds
+const LEAD = 5;
 function syncPreload() {
   const near = player.state !== "stopped" && player.duration > 0 && player.duration - player.pos <= LEAD;
   const want = near ? nextTrack(player, player.repeat) : null;
@@ -121,10 +130,12 @@ $effect.root(() => {
     const title = t?.title ?? (path ? path.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, "") : null);
     invoke("set_now_playing", {
       title,
-      artist: t ? t.album_artist ?? t.artist : null, // compilations credit the album artist
+      // compilations credit the album artist
+      artist: t ? t.album_artist ?? t.artist : null,
       album: t?.album ?? null,
       playing,
-    }).catch(() => {}); // no media controls on this platform
+    // no media controls on this platform
+    }).catch(() => {});
   });
 });
 
@@ -135,7 +146,8 @@ export const playAt = (i: number, send = true) => {
 };
 // play one track (from history) without changing the context or the queue
 export function replay(path: string) {
-  player.fromQueue = true; // ⏭ goes on with queue/list
+  // ⏭ goes on with queue/list
+  player.fromQueue = true;
   return start(path);
 }
 // play queue item k; the items before it are skipped, like clicking ahead in Spotify's queue
@@ -144,7 +156,8 @@ export function playQueued(k: number, send = true) {
   player.queue = player.queue.slice(k + 1);
   returned = Math.max(0, returned - k - 1);
   player.fromQueue = true;
-  dropUndo(); // the queue moved on; an old snapshot would bring played tracks back
+  // the queue moved on; an old snapshot would bring played tracks back
+  dropUndo();
   return start(path, send);
 }
 
@@ -178,7 +191,8 @@ export function next(ended = false, send = true) {
   // still playing the same file: nothing moved, so a hand-over has nothing left to do
   if (step === "same") {
     staged = null;
-    if (now && send) invoke("play", { path: now }); // no history: it is the same play going round
+    // no history: it is the same play going round
+    if (now && send) invoke("play", { path: now });
     return;
   }
   if (step === "queue") playQueued(0, send);
@@ -203,7 +217,8 @@ export function prev() {
     if (player.fromQueue) returned++;
     if (step === "current") {
       path = player.context[player.at];
-      if (now) player.queue = [now, ...player.queue]; // a queued track stays ahead, so next plays it again
+      // a queued track stays ahead, so next plays it again
+      if (now) player.queue = [now, ...player.queue];
       player.fromQueue = false;
     } else {
       path = player.history.at(-1)!;
@@ -211,7 +226,8 @@ export function prev() {
       if (now) Object.assign(player, stepBack(player, now, path));
     }
   }
-  dropUndo(); // the queue moved; an old snapshot would bring it back wrong
+  // the queue moved; an old snapshot would bring it back wrong
+  dropUndo();
   // not start(): going back must not push the track we just left onto the history
   now = path;
   staged = null;
@@ -231,14 +247,16 @@ export function toggleShuffle() {
     player.context = ordered;
     player.at = ordered.indexOf(current);
     ordered = null;
-  } // no `ordered`: the context was reordered while shuffled, so keep it as it is
+  }
+  // no `ordered`: the context was reordered while shuffled, so keep it as it is
 }
 
 // nothing playing: start the tracks instead of queueing them
 export function playNext(paths: string[]) {
   if (!player.track) return void play(paths[0], paths, 0);
   snapshot();
-  returned = 0; // these go in front, so the returned tracks no longer sit at the head
+  // these go in front, so the returned tracks no longer sit at the head
+  returned = 0;
   player.queue = [...paths, ...player.queue];
 }
 export function addToQueue(paths: string[]) {
@@ -275,7 +293,8 @@ export function undoQueue() {
   if (!undo) return;
   returned = 0;
   const current = player.context[player.at];
-  if (undo.history) player.history = [...undo.history, ...player.history]; // anything played since stays newest
+  // anything played since stays newest
+  if (undo.history) player.history = [...undo.history, ...player.history];
   ({ context: player.context, queue: player.queue, ordered, shuffle: player.shuffle } = undo);
   player.at = player.context.indexOf(current);
   dropUndo();
@@ -285,7 +304,8 @@ export function undoQueue() {
 export const toggle = () =>
   player.state === "stopped" && now ? invoke("play", { path: now }) : invoke(player.state === "playing" ? "pause" : "resume");
 export const seek = (secs: number) => {
-  player.pos = Math.max(0, secs); // optimistic; Rust confirms on next tick
+  // optimistic; Rust confirms on next tick
+  player.pos = Math.max(0, secs);
   return invoke("seek", { secs });
 };
 export const setVolume = (vol: number) => {

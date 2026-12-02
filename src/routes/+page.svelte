@@ -144,7 +144,8 @@
   const menuFor = (t: Track) => trackMenu(t.path, { onnew: (id) => openPlaylist(id, true) });
 
   function commitRename(input: HTMLInputElement) {
-    if (!renaming || !pl) return; // Esc already cancelled; this is the blur from removing the input
+    // Esc already cancelled; this is the blur from removing the input
+    if (!renaming || !pl) return;
     renaming = false;
     const name = input.value.trim();
     if (name && name !== pl.name) rename(pl.id, name);
@@ -191,12 +192,14 @@
   };
 
   function onkey(e: KeyboardEvent) {
-    if ((e.target as HTMLElement).closest("dialog")) return; // an open dialog owns the keyboard
+    // an open dialog owns the keyboard
+    if ((e.target as HTMLElement).closest("dialog")) return;
     if (e.key === "Escape") nowPlaying = false;
     if ((e.metaKey || e.ctrlKey) && e.key === "f") {
       e.preventDefault();
       nowPlaying = false;
-      tick().then(() => searchEl?.focus()); // Now Playing has no search box until it closes
+      // Now Playing has no search box until it closes
+      tick().then(() => searchEl?.focus());
       return;
     }
     // ⌘/Ctrl+1..5 open a view; still typing into a field means the number is text, not a shortcut
@@ -207,7 +210,8 @@
       else go(to);
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).tagName === "INPUT") return; // leave ⌘M, ⌘R and the like to the system
+    // leave ⌘M, ⌘R and the like to the system
+    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).tagName === "INPUT") return;
     const fn = playerKey(e);
     if (fn) {
       e.preventDefault();
@@ -515,7 +519,8 @@
     grid-template-rows: minmax(0, 1fr);
     height: 100vh;
     color-scheme: dark;
-    color: var(--text); /* inherited colour comes from body, which stays in the app's own scheme */
+    /* inherited colour comes from body, which stays in the app's own scheme */
+    color: var(--text);
   }
   nav {
     grid-row: 1 / -1;
@@ -532,7 +537,8 @@
     align-items: center;
     gap: 8px;
     width: min(100%, 22rem);
-    min-width: 7rem; /* gives way to the URL form before the header can overflow */
+    /* gives way to the URL form before the header can overflow */
+    min-width: 7rem;
     height: 36px;
     padding: 0 8px 0 14px;
     box-sizing: border-box;
@@ -720,7 +726,8 @@
     min-width: 0;
   }
   h1 {
-    min-width: 0; /* a long playlist name ellipsizes instead of pushing Play out */
+    /* a long playlist name ellipsizes instead of pushing Play out */
+    min-width: 0;
     font-size: 24px;
     font-weight: 600;
     letter-spacing: -0.01em;
@@ -800,7 +807,8 @@
     color: var(--muted);
   }
   .reassure {
-    margin: 16px 0 0 34px; /* lines up with the step text */
+    /* lines up with the step text */
+    margin: 16px 0 0 34px;
     font-size: var(--fs-small);
     color: var(--faint);
   }

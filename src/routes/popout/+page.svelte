@@ -37,13 +37,15 @@
   let textW = $state(0);
   let overflow = $derived(textW > titleW);
   const send = (cmd: string) => emit("popout_cmd", cmd);
-  const close = () => getCurrentWindow().close(); // main comes back when this window goes
+  // main comes back when this window goes
+  const close = () => getCurrentWindow().close();
   let playState = $state("stopped");
   let pos = $state(0);
   let duration = $state(0);
 
   let scrubbing = $state(false);
-  let moved = false; // a press with no drag fires no change event, so it must end the scrub itself
+  // a press with no drag fires no change event, so it must end the scrub itself
+  let moved = false;
   let scrubPos = $state(0);
   let shownPos = $derived(scrubbing ? scrubPos : pos);
 
@@ -51,7 +53,8 @@
   $effect(() => {
     const path = song.path;
     cover = null;
-    if (path) invoke<string | null>("cover_art", { path }).then((c) => song.path === path && (cover = c)); // ignore if the track changed meanwhile
+    // ignore if the track changed meanwhile
+    if (path) invoke<string | null>("cover_art", { path }).then((c) => song.path === path && (cover = c));
   });
 
   // "" drops the inline value, so app.css follows the system
@@ -175,7 +178,8 @@
         moved = true;
       }}
       onchange={(e) => {
-        pos = +e.currentTarget.value; // optimistic; Rust confirms on next tick
+        // optimistic; Rust confirms on next tick
+        pos = +e.currentTarget.value;
         invoke("seek", { secs: pos });
         scrubbing = false;
       }}
@@ -215,7 +219,8 @@
     position: absolute;
     inset: 0;
     overflow: hidden;
-    pointer-events: none; /* drags land on the window underneath */
+    /* drags land on the window underneath */
+    pointer-events: none;
   }
   .backdrop img {
     position: absolute;
@@ -230,7 +235,8 @@
     content: "";
     position: absolute;
     inset: 0;
-    background: #0008; /* keeps muted text at 4.5:1 on a white cover */
+    /* keeps muted text at 4.5:1 on a white cover */
+    background: #0008;
   }
   .cover {
     position: relative;
@@ -242,7 +248,8 @@
   }
   .cover :global(svg),
   .cover img {
-    pointer-events: none; /* so a drag starting on the art still moves the window */
+    /* so a drag starting on the art still moves the window */
+    pointer-events: none;
   }
   /* out of the grid: inside it, height: 100% has no fixed height to resolve against, so the art kept its own shape */
   .cover img {
@@ -276,7 +283,8 @@
   .meta {
     flex: 1;
     min-width: 0;
-    padding-right: 56px; /* clears the window buttons */
+    /* clears the window buttons */
+    padding-right: 56px;
   }
   .title,
   .artist {
@@ -338,7 +346,8 @@
     outline: 2px solid var(--accent);
   }
   .balance {
-    width: 32px; /* mirrors the heart, so play stays on the centre line */
+    /* mirrors the heart, so play stays on the centre line */
+    width: 32px;
   }
   .controls {
     display: flex;

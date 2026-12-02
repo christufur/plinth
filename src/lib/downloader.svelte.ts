@@ -8,8 +8,10 @@ export const dl = $state({
   url: "",
   running: false,
   error: null as string | null,
-  pct: null as number | null, // 0..1; null = not started, 1 = converting
-  saved: null as { name: string; path: string } | null, // where the last download landed
+  // 0..1; null = not started, 1 = converting
+  pct: null as number | null,
+  // where the last download landed
+  saved: null as { name: string; path: string } | null,
 });
 
 // Parent folder of a path, for both / and \ separators.
@@ -29,13 +31,16 @@ export async function download() {
   dl.saved = null;
   try {
     const t = await invoke<Track>("download_audio", { url: link, dir: library.folder });
-    if (library.folder) await load(library.folder); // sorted position + fresh tags; cache keeps it cheap
-    else library.tracks = [t, ...library.tracks.filter((x) => x.path !== t.path)]; // no folder: nothing to scan
+    // sorted position + fresh tags; cache keeps it cheap
+    if (library.folder) await load(library.folder);
+    // no folder: nothing to scan
+    else library.tracks = [t, ...library.tracks.filter((x) => x.path !== t.path)];
     dl.saved = { name: folderName(t.path), path: t.path };
     dl.url = "";
     await play(t.path, library.tracks.map((x) => x.path));
   } catch (e) {
-    dl.error = String(e); // the Rust command returns Err(String)
+    // the Rust command returns Err(String)
+    dl.error = String(e);
   } finally {
     dl.running = false;
   }

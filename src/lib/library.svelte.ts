@@ -13,7 +13,8 @@ export type Track = {
   disc: number | null;
   year: number | null;
   secs: number;
-  added: number; // unix seconds the file was added to disk; 0 = unknown
+  // unix seconds the file was added to disk; 0 = unknown
+  added: number;
 };
 
 export const library = $state({
@@ -93,7 +94,8 @@ export const sortBy = (tracks: Track[], key: (t: Track) => string | number | nul
   return [...tracks].sort((a, b) => {
     const x = key(a), y = key(b);
     if (x === y) return 0;
-    if (x === null) return 1; // empty values last in both directions
+    // empty values last in both directions
+    if (x === null) return 1;
     if (y === null) return -1;
     return s * (typeof x === "string" ? x.localeCompare(y as string) : x - (y as number));
   });
