@@ -1,17 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <!-- macOS grid: 824px body with 100px margin -->
   <rect x="100" y="100" width="824" height="824" rx="185" fill="#1c1c1c"/>
-  <!-- record resting on the plinth; grooves are filled rings so every rasterizer draws them -->
-  <circle cx="512" cy="448" r="220" fill="#f0f0f0"/>
-  <circle cx="512" cy="448" r="190" fill="#d1d5db"/>
-  <circle cx="512" cy="448" r="186" fill="#f0f0f0"/>
-  <circle cx="512" cy="448" r="158" fill="#d1d5db"/>
-  <circle cx="512" cy="448" r="154" fill="#f0f0f0"/>
-  <circle cx="512" cy="448" r="126" fill="#d1d5db"/>
-  <circle cx="512" cy="448" r="122" fill="#f0f0f0"/>
-  <circle cx="512" cy="448" r="78" fill="#1c1c1c"/>
-  <circle cx="512" cy="448" r="13" fill="#f0f0f0"/>
-  <!-- plinth -->
-  <rect x="312" y="668" width="400" height="48" rx="6" fill="#b4b4b4"/>
-  <rect x="252" y="716" width="520" height="72" rx="8" fill="#949494"/>
+  <!-- mark drawn on a 100-unit grid, scaled 7x around the centre -->
+  <g transform="translate(162 162) scale(7)">
+    <circle cx="50" cy="44" r="30" fill="#f0f0f0"/>
+    <circle cx="50" cy="44" r="6" fill="#1c1c1c"/>
+    <!-- the gap between disc and base -->
+    <rect x="12" y="62" width="76" height="24" rx="4" fill="#1c1c1c"/>
+    <rect x="16" y="66" width="68" height="16" rx="3" fill="#f0f0f0"/>
+  </g>
 </svg>
