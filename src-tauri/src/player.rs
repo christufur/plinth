@@ -1,35 +1,74 @@
+//! The audio thread: owns the output device and the [`rodio::Player`], and plays whatever the
+//! frontend tells it to.
+//!
+//! The frontend talks to it through the [`Sender<Cmd>`] that [`spawn`] returns, and hears back
+//! through Tauri events:
+//!
+//! | Event           | Payload                    | Sent when                                         |
+//! |-----------------|----------------------------|---------------------------------------------------|
+//! | `track_changed` | path (`String`)            | a track starts, by [`Cmd::Play`] or a gapless hand-over |
+//! | `state_changed` | `"playing"` / `"paused"`   | playback starts, pauses or resumes                |
+//! | `position`      | `(secs, duration)`         | every tick (about 100 ms) while a track is loaded |
+//! | `track_ended`   | `()`                       | the player ran dry after playing                  |
+//! | `play_failed`   | path (`String`)            | a file to play is missing or not decodable        |
+//!
+//! The queue itself lives in the frontend. Gapless playback works by staging the next track with
+//! [`Cmd::Preload`]: it is decoded and appended behind the current one, so rodio runs straight
+//! from one into the other with no silence. A staged track is wrapped in [`Staged`] so it can be
+//! cancelled before it plays, and so the thread can tell when the hand-over happened.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+/// A request to the audio thread, sent over the channel [`spawn`] returns.
 pub enum Cmd {
+    /// Stop whatever is playing (and drop any staged track), then play the file at this path.
+    /// Emits `track_changed` and `state_changed`, or `play_failed` if the file cannot be decoded.
     Play(String),
+    /// Stage this file to start the moment the current track ends, replacing any earlier staged
+    /// one. `None` only cancels the staged track. Ignored when nothing is playing.
     Preload(Option<String>),
+    /// Pause playback, keeping the position.
     Pause,
+    /// Resume after [`Cmd::Pause`].
     Resume,
+    /// Jump to this many seconds into the current track, clamped to its length.
     Seek(f64),
+    /// Set the output volume, clamped to `0.0..=1.0`.
     Volume(f32),
 }
 
+/// A file decoded by rodio, read through a buffer.
 type Decoded = rodio::Decoder<std::io::BufReader<std::fs::File>>;
 
-// a decoded file and its length; None when the file is missing or not audio we can read
+/// Opens and decodes the file at `path`, returning the decoder and the track length in seconds
+/// (`0.0` when the format does not say).
+///
+/// Returns `None` when the file is missing or is not audio rodio can read.
 fn decode(path: &str) -> Option<(Decoded, f64)> {
     let src = Decoded::try_from(std::fs::File::open(path).ok()?).ok()?;
     let secs = rodio::Source::total_duration(&src).map_or(0.0, |d| d.as_secs_f64());
     Some((src, secs))
 }
 
-// a source the audio thread can drop before it plays: `cancel` makes it end the moment it is
-// reached, and `started` says it is playing now, which is how the tick notices the hand-over
+/// A source queued behind the current track that the audio thread can still drop before it plays.
+///
+/// rodio offers no way to remove a source once it is appended, so cancelling works from the
+/// inside: when `cancel` is set and no sample has come out yet, the source reports itself empty
+/// and the player moves past it at once. The first sample it yields sets `started`, which is how
+/// the thread learns that playback has handed over to this track.
 struct Staged<S> {
+    /// The decoded track itself.
     inner: S,
+    /// Set by the thread to drop this source before it plays. Ignored once it has started.
     cancel: Arc<AtomicBool>,
+    /// Set by this source when its first sample is played.
     started: Arc<AtomicBool>,
 }
 
+/// Yields the inner source's samples, unless it was cancelled before it started.
 impl<S: Iterator<Item = rodio::Sample>> Iterator for Staged<S> {
     type Item = S::Item;
 
@@ -46,6 +85,8 @@ impl<S: Iterator<Item = rodio::Sample>> Iterator for Staged<S> {
     }
 }
 
+/// Passes everything through to the inner source, so a staged track keeps its format, length and
+/// seeking.
 impl<S: rodio::Source> rodio::Source for Staged<S> {
     fn current_span_len(&self) -> Option<usize> {
         self.inner.current_span_len()
@@ -68,16 +109,25 @@ impl<S: rodio::Source> rodio::Source for Staged<S> {
     }
 }
 
-// the next track, decoded and sitting in the player behind the current one
+/// The audio thread's record of the track staged behind the current one: the [`Staged`] source
+/// itself is owned by the player, so this keeps the other end of its flags.
 struct Preloaded {
+    /// The staged file, sent with `track_changed` when it starts.
     path: String,
+    /// Its length in seconds, which becomes the reported duration once it starts.
     secs: f64,
+    /// Shared with the [`Staged`] source; set to cancel it.
     cancel: Arc<AtomicBool>,
+    /// Shared with the [`Staged`] source; set once it starts playing.
     started: Arc<AtomicBool>,
 }
 
-// the player moved on to the preloaded track by itself, so say so; the frontend then walks its
-// queue on as it would after track_ended, and no track_ended is sent for this one
+/// Checks whether the player has moved on to the staged track by itself, and if so emits
+/// `track_changed` for it and makes its length the current `duration`.
+///
+/// The frontend then advances its queue just as it would after `track_ended`; no `track_ended`
+/// is sent for a gapless hand-over. Returns `true` when a switch was announced, after which
+/// `preloaded` is `None`.
 fn announce_switch(app: &AppHandle, preloaded: &mut Option<Preloaded>, duration: &mut f64) -> bool {
     if !preloaded.as_ref().is_some_and(|p| p.started.load(Ordering::SeqCst)) {
         return false;
@@ -88,6 +138,15 @@ fn announce_switch(app: &AppHandle, preloaded: &mut Option<Preloaded>, duration:
     true
 }
 
+/// Starts the audio thread and returns the channel for sending it [`Cmd`]s.
+///
+/// The thread opens the default output device and then loops: it waits up to 100 ms for a
+/// command, handles it, and runs a tick that reports the position and notices a track ending or
+/// a gapless hand-over (see the [module docs](self) for the events). It exits when every
+/// [`Sender`] is dropped.
+///
+/// With no output device the thread logs and exits at once. The app still runs and the library
+/// still works; commands sent after that are silently dropped.
 pub fn spawn(app: AppHandle) -> Sender<Cmd> {
     let (tx, rx) = mpsc::channel::<Cmd>();
     std::thread::spawn(move || {
@@ -113,7 +172,8 @@ pub fn spawn(app: AppHandle) -> Sender<Cmd> {
                         continue;
                     };
                     duration = secs;
-                    player.clear(); // also throws away a staged track
+                    // also throws away a staged track
+                    player.clear();
                     preloaded = None;
                     player.append(src);
                     player.play();
@@ -208,15 +268,18 @@ mod tests {
         let (mut src, _, started) = staged(false);
         assert!(!started.load(Ordering::SeqCst));
         assert_eq!(src.next(), Some(0.5));
-        assert!(started.load(Ordering::SeqCst)); // the tick takes this as "the next track is on"
+        // the tick takes this as "the next track is on"
+        assert!(started.load(Ordering::SeqCst));
         assert_eq!(src.next(), Some(0.5));
     }
 
     #[test]
     fn cancelled_source_ends_at_once_without_being_announced() {
         let (mut src, _, started) = staged(true);
-        assert_eq!(src.next(), None); // the player moves on, so the usual track_ended path runs
-        assert!(!started.load(Ordering::SeqCst)); // and it is never mistaken for a gapless switch
+        // the player moves on, so the usual track_ended path runs
+        assert_eq!(src.next(), None);
+        // and it is never mistaken for a gapless switch
+        assert!(!started.load(Ordering::SeqCst));
     }
 
     // a cancel that lands a moment after the hand-over must not cut the playing track short
@@ -224,7 +287,8 @@ mod tests {
     fn a_late_cancel_leaves_a_started_source_alone() {
         let (mut src, cancel, started) = staged(false);
         assert_eq!(src.next(), Some(0.5));
-        cancel.store(true, Ordering::SeqCst); // the queue moved on, but this one is already playing
+        // the queue moved on, but this one is already playing
+        cancel.store(true, Ordering::SeqCst);
         assert!(started.load(Ordering::SeqCst));
         assert_eq!(src.next(), Some(0.5));
     }
@@ -242,7 +306,8 @@ mod tests {
         // a tone at around full scale, so a zero sample can only come from a gap in the output
         fn wav(path: &std::path::Path, hz: f64) {
             const RATE: u32 = 48_000;
-            let samples: Vec<i16> = (0..RATE / 20) // 50 ms
+            // 50 ms of samples
+            let samples: Vec<i16> = (0..RATE / 20)
                 .map(|i| ((i as f64 / RATE as f64 * hz * std::f64::consts::TAU).sin() * 30_000.0) as i16)
                 .collect();
             let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -250,13 +315,19 @@ mod tests {
             out.extend(b"RIFF");
             out.extend((36 + data.len() as u32).to_le_bytes());
             out.extend(b"WAVEfmt ");
-            out.extend(16u32.to_le_bytes()); // fmt chunk size
-            out.extend(1u16.to_le_bytes()); // PCM
-            out.extend(1u16.to_le_bytes()); // mono
+            // fmt chunk size
+            out.extend(16u32.to_le_bytes());
+            // PCM
+            out.extend(1u16.to_le_bytes());
+            // mono
+            out.extend(1u16.to_le_bytes());
             out.extend(RATE.to_le_bytes());
-            out.extend((RATE * 2).to_le_bytes()); // bytes per second
-            out.extend(2u16.to_le_bytes()); // block align
-            out.extend(16u16.to_le_bytes()); // bits per sample
+            // bytes per second
+            out.extend((RATE * 2).to_le_bytes());
+            // block align
+            out.extend(2u16.to_le_bytes());
+            // bits per sample
+            out.extend(16u16.to_le_bytes());
             out.extend(b"data");
             out.extend((data.len() as u32).to_le_bytes());
             out.extend(data);

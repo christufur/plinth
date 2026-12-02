@@ -1,3 +1,31 @@
+//! The Rust side of Plinth, an offline desktop audio player built on Tauri.
+//!
+//! The Svelte frontend owns the UI, the play queue and the settings; this crate does everything
+//! that needs the OS. Each `#[tauri::command]` function here is called from the frontend with
+//! `invoke`, and the backend reports back with Tauri events. In brief:
+//!
+//! - **Library**: [`scan_folder`] walks a folder for audio files and reads their tags with
+//!   `lofty`, keeping a tag cache (`tags-v3.json` in app data) so unchanged files are not read
+//!   again. [`cached_tracks`] answers from that cache alone so the list shows at once on launch.
+//!   A file watcher then rescans on changes and emits `library_changed`.
+//! - **Playback**: [`play`], [`pause`], [`seek`] and friends forward to the audio thread in
+//!   [`player`], which emits the playback events.
+//! - **Tags**: [`write_tags`] edits a file's tags; [`save_online_tags`] embeds fetched art and
+//!   lyrics.
+//! - **Online look-ups**: [`fetch_lyrics`] and [`fetch_cover`] call free web services through
+//!   [`online`], which caches the answers in app data.
+//! - **Downloads**: [`download_audio`] runs yt-dlp to save a URL's audio into the library,
+//!   emitting `download_progress`.
+//! - **Playlists**: [`load_playlists`] and [`save_playlists`] keep `playlists.json` in app data.
+//! - **Windows and the OS**: [`open_popout`] opens the always-on-top mini player, and
+//!   [`set_now_playing`] feeds the OS media controls, whose keys arrive as `media_key` events.
+//!
+//! Commands that touch the disk run their work through `spawn_blocking`, so the UI never waits on
+//! file I/O. Errors go back to the frontend as plain `String` messages.
+//!
+//! Almost everything in this crate is private, so build these docs with
+//! `cargo doc --document-private-items --open`.
+#![allow(rustdoc::private_intra_doc_links)]
 use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Mutex}, time::Duration};
 use notify_debouncer_mini::{
     new_debouncer,
@@ -11,19 +39,35 @@ use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 mod online;
 mod player;
 
+/// One audio file in the library, as the frontend sees it. Also the value stored in the tag cache.
+///
+/// Every file found is listed, even one whose tags cannot be read: it then has its filename as
+/// the title and no other metadata (see [`read_track_with`]).
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Track {
+    /// Full path to the file; it is also the track's identity everywhere.
     path: String,
+    /// The tagged title, or the filename without its extension (and without a leading track
+    /// number) when the file has none.
     title: String,
+    /// The track artist tag.
     artist: Option<String>,
+    /// The album artist tag, preferred over `artist` for grouping and look-ups.
     album_artist: Option<String>,
+    /// The album tag.
     album: Option<String>,
+    /// Track number from the tags, else from a filename like `01 - Song.mp3`.
     track_no: Option<u32>,
+    /// Disc number.
     disc: Option<u32>,
+    /// Release year.
     year: Option<u32>,
+    /// Length in seconds; `0.0` when the audio could not be parsed.
     secs: f64,
-    // unix seconds of the file's creation time; `default` so a cache file from before this field
-    // still loads, and its entries pick the value up on the next scan
+    /// When the file was added: its creation time in unix seconds (see [`added_at`]).
+    ///
+    /// `#[serde(default)]` lets a cache file written before this field existed still load; its
+    /// entries get a real value on the next scan.
     #[serde(default)]
     added: u64,
 }
@@ -35,12 +79,21 @@ fn added_at(m: Option<&std::fs::Metadata>) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Reads a [`Track`] from the file at `path`. Never fails; see [`read_track_with`].
 fn read_track(path: &Path) -> Track {
     let meta = std::fs::metadata(path).ok();
     read_track_with(path, meta.as_ref())
 }
 
-/// `meta` is the file's metadata when the caller already read it, so the added date costs no second stat
+/// Reads a [`Track`] from the file at `path`, as completely as the file allows.
+///
+/// `meta` is the file's metadata when the caller already read it, so the added date costs no
+/// second `stat`.
+///
+/// This never fails. A file whose audio is damaged is read again for its tags alone (its length
+/// is then `0.0`), and a file with no readable tags at all keeps its filename as the title. When
+/// the tags have no track number it is taken from the filename (see [`filename_number`]), and
+/// for an untagged title that number is also stripped from the front of the name.
 fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
     use lofty::{prelude::*, tag::ItemKey};
     let stem = path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
@@ -92,6 +145,10 @@ fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
     t
 }
 
+/// The track number at the start of a filename, as in `01 - Song.mp3` or `7. Song.mp3`.
+///
+/// Only one to three digits followed by a separator (`-`, `.`, `_` or a space) and more text
+/// count, so `1999.mp3` and `2024 Mix.mp3` are not read as track numbers.
 fn filename_number(path: &Path) -> Option<u32> {
     let stem = path.file_stem()?.to_str()?;
     let digits: String = stem.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -101,17 +158,34 @@ fn filename_number(path: &Path) -> Option<u32> {
     (!digits.is_empty() && digits.len() <= 3 && sep).then(|| digits.parse().ok()).flatten()
 }
 
-/// Tag values to write; `None` removes that tag.
+/// The editable tags for [`write_tags_at`]. Each field replaces the file's tag; `None` removes it.
 struct Tags {
+    /// Title.
     title: Option<String>,
+    /// Track artist.
     artist: Option<String>,
+    /// Album.
     album: Option<String>,
+    /// Album artist.
     album_artist: Option<String>,
+    /// Release year; must fit in a `u16`.
     year: Option<u32>,
+    /// Track number.
     track_no: Option<u32>,
+    /// Disc number.
     disc: Option<u32>,
 }
 
+/// Writes `t` into the primary tag of the audio file at `path` and returns the file re-read as a
+/// [`Track`].
+///
+/// A file with no tag yet gets one of its format's usual kind (ID3v2 for MP3, Vorbis comments for
+/// FLAC, and so on). Other tags in the file are left alone.
+///
+/// # Errors
+///
+/// When the path is not a file, is not an audio file by extension, cannot be parsed, cannot
+/// hold tags, or cannot be saved, or when the year does not fit in a `u16`.
 fn write_tags_at(path: &Path, t: Tags) -> Result<Track, String> {
     use lofty::{config::WriteOptions, file::AudioFile, prelude::*, tag::{items::Timestamp, Tag}};
     if !path.is_file() {
@@ -166,8 +240,17 @@ fn write_tags_at(path: &Path, t: Tags) -> Result<Track, String> {
     Ok(read_track(path))
 }
 
-/// Adds fetched art and lyrics to the tags, leaving every other field as it is. Front cover replaces
-/// the current front cover only; lyrics prefer the plain text, falling back to the LRC lines.
+/// Embeds fetched art and lyrics into the audio file at `path`, leaving every other tag as it is.
+///
+/// - `art` replaces the file's front cover. Any other pictures (a back cover, say) are kept.
+/// - `lyrics` stores the plain text if there is any, else the synced LRC text. ID3v2 files get it
+///   in the unsynchronised-lyrics frame, other formats in their lyrics field.
+///
+/// Passing `None` for both still re-saves the file but changes nothing.
+///
+/// # Errors
+///
+/// When the path is not a file, is not an audio file, or cannot be read or saved.
 fn write_online_at(path: &Path, art: Option<Vec<u8>>, lyrics: Option<online::Lyrics>) -> Result<(), String> {
     use lofty::{
         config::WriteOptions,
@@ -207,6 +290,10 @@ fn write_online_at(path: &Path, art: Option<Vec<u8>>, lyrics: Option<online::Lyr
         .map_err(|e| format!("Could not save {}: {e}", path.display()))
 }
 
+/// **Command.** Writes the tag editor's fields into a file and returns the updated [`Track`].
+///
+/// Strings are trimmed, and a blank one removes that tag, so the editor can send its text boxes
+/// as they are. Numbers set to `None` are removed too. See [`write_tags_at`] for the errors.
 #[tauri::command]
 async fn write_tags(
     path: String,
@@ -236,6 +323,8 @@ async fn write_tags(
         .map_err(|e| e.to_string())?
 }
 
+/// Makes sure yt-dlp and ffmpeg are installed under `<app data>/libs`, downloading them on first
+/// use, and returns the path to the yt-dlp executable.
 async fn ensure_binaries(app: &AppHandle) -> Result<PathBuf, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let libs_dir = base.join("libs");
@@ -254,9 +343,14 @@ async fn ensure_binaries(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(binary)
 }
 
+/// Marks yt-dlp's progress lines on stdout, so they can be told apart from the final file path.
 const PROGRESS_TAG: &str = "PLINTH_PROGRESS";
 
-/// Parses "PLINTH_PROGRESS <downloaded> <total> <estimate>" into 0..=1. "NA" fields are unknown.
+/// Parses a progress line, `PLINTH_PROGRESS <downloaded> <total> <estimate>`, into a fraction in
+/// `0.0..=1.0`.
+///
+/// yt-dlp writes `NA` for a value it does not know. The exact total is used when known, else the
+/// estimate. Returns `None` for any other line, or when neither total is known.
 fn progress_frac(line: &str) -> Option<f64> {
     let mut it = line.strip_prefix(PROGRESS_TAG)?.split_whitespace().map(|v| v.parse::<f64>().ok());
     let (done, total, est) = (it.next()??, it.next().flatten(), it.next().flatten());
@@ -264,6 +358,18 @@ fn progress_frac(line: &str) -> Option<f64> {
     Some((done / total).clamp(0.0, 1.0))
 }
 
+/// **Command.** Downloads the audio of a web page (anything yt-dlp supports) as an M4A file and
+/// returns it as a [`Track`].
+///
+/// The file is saved in `dir` (the user's library folder) or, without one, in
+/// `<app data>/downloads`, named after the video's title, with its metadata and thumbnail
+/// embedded. yt-dlp and ffmpeg are fetched on first use (see [`ensure_binaries`]). While it runs,
+/// `download_progress` events carry the progress as a fraction from `0.0` to `1.0`.
+///
+/// # Errors
+///
+/// When the URL is not `http(s)`, the tools cannot be installed, yt-dlp fails (its stderr is
+/// included), or it finishes without naming the file it wrote.
 #[tauri::command]
 async fn download_audio(
     app: AppHandle,
@@ -347,14 +453,19 @@ async fn download_audio(
     Ok(read_track(Path::new(&final_path)))
 }
 
+/// Tauri-managed state: the channel to the audio thread started by [`player::spawn`].
 struct Audio(Mutex<Sender<player::Cmd>>);
 
+/// Sends a command to the audio thread. If the thread is gone (no audio device) it is dropped.
 fn send(a: &State<Audio>, c: player::Cmd) {
     let _ = a.0.lock().unwrap().send(c);
 }
 
+/// File extensions treated as audio, compared case-insensitively.
 const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a"];
 
+/// Recursively collects every audio file under `dir` into `out`. Folders that cannot be read are
+/// skipped.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -369,26 +480,40 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether `path` has one of the [`AUDIO_EXT`] extensions. Only the name is checked, not the
+/// contents.
 fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| AUDIO_EXT.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// The one folder watcher, replaced when the library folder changes.
+/// Tauri-managed state: the watcher on the library folder, if one is running.
+///
+/// There is only ever one; [`watch`] replaces it when the library folder changes, and dropping
+/// the old one stops it.
 struct Watch(Mutex<Option<Debouncer<RecommendedWatcher>>>);
 
-// ~1s of quiet, so a file copy or a yt-dlp download rescans once, not per chunk
+/// How long the folder must stay quiet before a rescan, so a file copy or a download triggers one
+/// rescan rather than one per chunk written.
 const WATCH_DEBOUNCE: Duration = Duration::from_secs(1);
 
 /// The watcher's event: the folder it scanned along with its tracks. A scan of the folder the user
 /// just switched away from can finish last, and the frontend must be able to tell it apart.
 #[derive(serde::Serialize, Clone)]
 struct LibraryChanged {
+    /// The library folder that was scanned.
     root: String,
+    /// Every track in it, sorted as [`sort_tracks`] does.
     tracks: Vec<Track>,
 }
 
+/// Starts watching `root` recursively, replacing any earlier watcher (see [`Watch`]).
+///
+/// When audio files or folders change, it waits for [`WATCH_DEBOUNCE`] of quiet, rescans the
+/// whole folder through the tag cache at `cache`, and emits `library_changed` with a
+/// [`LibraryChanged`]. If the folder has gone (an unplugged drive, say) it does not rescan, so the
+/// cache and the list are not wiped.
 fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
     let (emit_app, scan_root, scan_cache) = (app.clone(), root.clone(), cache);
     let mut debouncer = new_debouncer(WATCH_DEBOUNCE, move |res: DebounceEventResult| {
@@ -420,10 +545,21 @@ fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
         .watcher()
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
-    *app.state::<Watch>().0.lock().unwrap() = Some(debouncer); // dropping the old one stops it
+    // dropping the old one stops it
+    *app.state::<Watch>().0.lock().unwrap() = Some(debouncer);
     Ok(())
 }
 
+/// **Command.** Scans a library folder and returns all its tracks, sorted as [`sort_tracks`] does.
+///
+/// Uses and refreshes the tag cache, so only new or changed files are read. Afterwards it starts
+/// a watcher on the folder (see [`watch`]) for live updates; if that fails the scan result is
+/// still returned.
+///
+/// # Errors
+///
+/// When the folder does not exist. This is an error rather than an empty list so that a missing
+/// drive cannot wipe the tag cache.
 #[tauri::command]
 async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -442,8 +578,10 @@ async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String>
     Ok(tracks)
 }
 
-/// What the cache already knows about a folder, read without touching any file: the list shows
-/// at once on launch while the scan re-reads whatever changed.
+/// **Command.** The tracks the tag cache holds for a folder, without reading any audio file.
+///
+/// The frontend calls this on launch to show the library at once, then calls [`scan_folder`] to
+/// catch up with whatever changed.
 #[tauri::command]
 async fn cached_tracks(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
     let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v3.json");
@@ -452,10 +590,13 @@ async fn cached_tracks(app: AppHandle, path: String) -> Result<Vec<Track>, Strin
         .map_err(|e| e.to_string())
 }
 
-/// Cache entry is valid while the file's mtime and size are unchanged.
+/// The tag cache, as stored in `tags-v3.json`: file path to `((mtime, size), track)`.
+///
+/// An entry is reused while the file's mtime and size still match its stamp (see [`stamp`]).
 type Cache = std::collections::HashMap<String, ((u64, u64), Track)>;
 
-/// The file's metadata and the cache stamp (mtime, size) read from it in one go.
+/// Reads a file's metadata and its cache stamp, `(mtime in unix seconds, size in bytes)`, with a
+/// single `stat`. Values that cannot be read are `0`.
 fn stamp(p: &Path) -> (Option<std::fs::Metadata>, (u64, u64)) {
     let m = std::fs::metadata(p).ok();
     let mtime = m
@@ -477,13 +618,19 @@ fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, file)
 }
 
+/// Finds every audio file under `roots` and returns them as sorted [`Track`]s.
+///
+/// With a `cache_file`, a file whose stamp matches its cache entry is taken from the cache and
+/// only the rest are read. The cache is then rewritten with just the files seen, so deleted files
+/// drop out. Without one every file is read.
 fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
     let mut files = Vec::new();
     for r in roots {
         walk(r, &mut files);
     }
     files.sort();
-    files.dedup(); // roots may overlap (library folder inside app data)
+    // roots may overlap (library folder inside app data)
+    files.dedup();
 
     let old: Cache = cache_file
         .and_then(|f| std::fs::read(f).ok())
@@ -501,18 +648,24 @@ fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
         // set on every scan, cache hit or not: entries written before this field existed get a real
         // value here, and a file moved into the folder keeps its own creation time
         t.added = added_at(meta.as_ref());
-        fresh.insert(key, (st, t.clone())); // only seen files survive: deleted ones are pruned
+        // only seen files survive: deleted ones are pruned
+        fresh.insert(key, (st, t.clone()));
         out.push(t);
     }
     if let (Some(f), Ok(b)) = (cache_file, serde_json::to_vec(&fresh)) {
-        let _ = write_atomic(f, &b); // a second scan may be writing too: never half a file
+        // a second scan may be writing too: never half a file
+        let _ = write_atomic(f, &b);
     }
 
     sort_tracks(&mut out);
     out
 }
 
-/// One order for both the scan and the cache-only read.
+/// Sorts tracks into library order: by album artist (else artist), album, disc, track number,
+/// then path, ignoring case. Tracks missing a field sort before those that have it.
+///
+/// Both [`scan`] and [`cached`] use it, so the list does not reorder when the scan replaces the
+/// cached view.
 fn sort_tracks(tracks: &mut [Track]) {
     tracks.sort_by_cached_key(|t| {
         (
@@ -525,6 +678,8 @@ fn sort_tracks(tracks: &mut [Track]) {
     });
 }
 
+/// The cache entries for files under `root`, sorted, without touching the files themselves.
+/// A missing or unreadable cache gives an empty list.
 fn cached(cache_file: &Path, root: &Path) -> Vec<Track> {
     let cache: Cache = std::fs::read(cache_file)
         .ok()
@@ -539,9 +694,12 @@ fn cached(cache_file: &Path, root: &Path) -> Vec<Track> {
     out
 }
 
-/// Cover as a data URL: embedded picture first, else a cover/folder/front image beside the file, else
-/// whatever was fetched online for its album. `artist` and `title` are the cleaned names the look-up
-/// used, so art fetched for an album-less download is found again without a request.
+/// **Command.** A track's cover art as a `data:` URL, from local sources only; never the network.
+///
+/// It tries, in order: the picture embedded in the file (see [`find_cover`]), an image beside the
+/// file, and art fetched earlier by [`fetch_cover`]. `artist` and `title` are the cleaned names
+/// that look-up used, so art fetched for a download with no album tag is found again. `None` when
+/// there is no art anywhere.
 #[tauri::command]
 async fn cover_art(
     app: AppHandle,
@@ -556,12 +714,19 @@ async fn cover_art(
     })
     .await
     .ok()
-    .flatten() // offline is the normal case: no art is not an error
+    // offline is the normal case: no art is not an error
+    .flatten()
 }
 
-/// Lyrics for a track from LRCLIB, cached in app data (a miss included, for a week). Offline is not
-/// an error: the caller gets None and simply shows no lyrics. `artist` and `title` are the
-/// frontend's cleaned names, sent when the tags are only a video title; the tags are the fallback.
+/// **Command.** Lyrics for a track, from the cache or from LRCLIB. See [`online::fetch_lyrics`].
+///
+/// `artist` and `title` are the frontend's cleaned-up names, sent when the tags are only a video
+/// title; the tags are used otherwise. `Ok(None)` means no lyrics were found.
+///
+/// # Errors
+///
+/// When the request fails (offline, for instance) or the answer cannot be cached. The frontend
+/// treats that as "no lyrics".
 #[tauri::command]
 async fn fetch_lyrics(
     app: AppHandle,
@@ -574,8 +739,8 @@ async fn fetch_lyrics(
     online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await
 }
 
-/// Lyrics already cached for a track, with no request made: what the panel shows when online look-ups
-/// are switched off.
+/// **Command.** Lyrics already cached for a track, with no request made. The lyrics panel uses
+/// this when online look-ups are switched off.
 #[tauri::command]
 async fn cached_lyrics(app: AppHandle, path: String) -> Result<Option<online::Lyrics>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -585,8 +750,11 @@ async fn cached_lyrics(app: AppHandle, path: String) -> Result<Option<online::Ly
         .map_err(|e| e.to_string())
 }
 
-/// Album art from the Cover Art Archive, cached per album and returned as a data URL. A track with
-/// no album tag is searched by recording instead, with the same cleaned names as the lyrics.
+/// **Command.** Album art from MusicBrainz and the Cover Art Archive, as a `data:` URL. See
+/// [`online::fetch_cover`].
+///
+/// A track with no album tag is searched for by song instead, using `artist` and `title` (the
+/// same cleaned names as [`fetch_lyrics`]). `Ok(None)` means no art was found.
 #[tauri::command]
 async fn fetch_cover(
     app: AppHandle,
@@ -599,15 +767,17 @@ async fn fetch_cover(
     online::fetch_cover(&base, &t, artist.as_deref(), title.as_deref()).await
 }
 
-/// What the online cache holds for the tag editor's "Save into file" button.
+/// The answer of [`cached_online`]: which fetched items are cached for a track.
 #[derive(serde::Serialize)]
 struct Cached {
+    /// Fetched cover art is cached.
     art: bool,
+    /// Fetched lyrics are cached.
     lyrics: bool,
 }
 
-/// What the online cache holds for a track, so the editor only offers "Save into file" when there
-/// is something to save. Reading the cache never touches the network.
+/// **Command.** Which fetched items the online cache holds for a track, so the tag editor only
+/// offers "Save into file" when there is something to save. Never touches the network.
 #[tauri::command]
 async fn cached_online(app: AppHandle, path: String) -> Result<Cached, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -620,8 +790,14 @@ async fn cached_online(app: AppHandle, path: String) -> Result<Cached, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Embeds the cached art and lyrics into the file itself. Only ever on an explicit click: fetching
-/// alone never writes a track.
+/// **Command.** Embeds the cached art and lyrics into the file itself (see [`write_online_at`])
+/// and returns the re-read [`Track`].
+///
+/// Only called on an explicit click in the tag editor; fetching alone never writes to a file.
+///
+/// # Errors
+///
+/// When nothing has been fetched for the track yet, or the file cannot be written.
 #[tauri::command]
 async fn save_online_tags(app: AppHandle, path: String) -> Result<Track, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -639,6 +815,10 @@ async fn save_online_tags(app: AppHandle, path: String) -> Result<Track, String>
     .map_err(|e| e.to_string())?
 }
 
+/// Cover art stored with the file at `path`, as a `data:` URL.
+///
+/// It tries the front cover embedded in the file's tags (or, failing that, its first picture),
+/// then a JPEG or PNG in the same folder whose name starts with `cover`, `folder` or `front`.
 fn find_cover(path: &Path) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use lofty::{picture::PictureType, prelude::*};
@@ -668,19 +848,29 @@ fn find_cover(path: &Path) -> Option<String> {
     None
 }
 
+/// A user playlist, as stored in `playlists.json`.
 #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
 struct Playlist {
+    /// A unique ID chosen by the frontend.
     id: String,
+    /// The name shown to the user.
     name: String,
+    /// Track paths in playlist order. The same path may appear more than once.
     tracks: Vec<String>,
-    // a smart playlist's rules; kept as JSON because the frontend owns their shape. Old
-    // playlists have none, and a plain one stays without the key so the file reads as before
+    /// A smart playlist's rules, or `None` for a plain playlist.
+    ///
+    /// Kept as raw JSON because the frontend owns their shape. Playlists saved before rules
+    /// existed load without them, and a plain playlist is saved without the key at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rules: Option<serde_json::Value>,
 }
 
-// missing file = first run = return no playlists; a damaged file is
-//an error so a save can't overwrite it
+/// Reads the playlists file at `path`. A missing file is the first run and gives no playlists.
+///
+/// # Errors
+///
+/// When the file exists but cannot be read or parsed. This is an error rather than an empty list
+/// so the next save cannot overwrite the user's playlists.
 fn read_playlists(path: &Path) -> Result<Vec<Playlist>, String> {
     match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -689,8 +879,10 @@ fn read_playlists(path: &Path) -> Result<Vec<Playlist>, String> {
     }
 }
 
-//write a .tmp file then rename, so in case of a crash, it can't leave
-//half a file on disk
+/// Saves `playlists` to `path`, creating its folder if needed.
+///
+/// It writes `playlists.json.tmp` and then renames it over the real file, so a crash mid-write
+/// cannot leave a half-written file behind.
 fn write_playlists(path: &Path, playlists: &[Playlist]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -701,64 +893,76 @@ fn write_playlists(path: &Path, playlists: &[Playlist]) -> Result<(), String> {
     std::fs::rename(tmp, path).map_err(|e| format!("Failed to rename playlists.json.tmp to playlists.json: {e}"))
 }
 
+/// The path of `playlists.json` in the app data folder.
 fn playlists_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("playlists.json"))
 }
 
-//load playlists.json from the app data directory
+/// **Command.** Loads the user's playlists. See [`read_playlists`].
 #[tauri::command]
 fn load_playlists(app: AppHandle) -> Result<Vec<Playlist>, String> {
     read_playlists(&playlists_file(&app)?)
 }
 
-//save playlists.json to the app data directory
+/// **Command.** Saves the user's playlists, replacing all of them. See [`write_playlists`].
 #[tauri::command]
 fn save_playlists(app: AppHandle, playlists: Vec<Playlist>) -> Result<(), String> {
    write_playlists(&playlists_file(&app)?, &playlists)
 }
 
+/// **Command.** Plays a file now. See [`player::Cmd::Play`].
 #[tauri::command]
 fn play(path: String, a: State<Audio>) {
     send(&a, player::Cmd::Play(path))
 }
 
-// queue the next track behind the playing one so it starts with no gap; no path just cancels
+/// **Command.** Stages the next track behind the playing one so it starts with no gap; `None`
+/// cancels the staged track. See [`player::Cmd::Preload`].
 #[tauri::command]
 fn preload(path: Option<String>, a: State<Audio>) {
     send(&a, player::Cmd::Preload(path))
 }
 
+/// **Command.** Pauses playback.
 #[tauri::command]
 fn pause(a: State<Audio>) {
     send(&a, player::Cmd::Pause)
 }
 
+/// **Command.** Resumes paused playback.
 #[tauri::command]
 fn resume(a: State<Audio>) {
     send(&a, player::Cmd::Resume)
 }
 
+/// **Command.** Jumps to `secs` seconds into the current track.
 #[tauri::command]
 fn seek(secs: f64, a: State<Audio>) {
     send(&a, player::Cmd::Seek(secs))
 }
 
+/// **Command.** Sets the volume, from `0.0` (silent) to `1.0` (full).
 #[tauri::command]
 fn set_volume(vol: f32, a: State<Audio>) {
     send(&a, player::Cmd::Volume(vol))
 }
 
+/// Where the mini player's last position and size are kept: `popout-frame.txt` in app data.
 fn popout_frame_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(app.path().app_data_dir().ok()?.join("popout-frame.txt"))
 }
 
+/// The mini player's saved frame as logical `(x, y, width, height)`, if one was saved and reads
+/// as four numbers.
 fn load_popout_frame(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
     let text = std::fs::read_to_string(popout_frame_file(app)?).ok()?;
     let n: Vec<f64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
     (n.len() == 4).then(|| (n[0], n[1], n[2], n[3]))
 }
 
-// best effort: losing this only means the popout opens in its default spot
+/// Saves the mini player's position and size (in logical pixels) so it reopens where it was.
+///
+/// Best effort: if this fails, the popout only opens in its default spot next time.
 fn save_popout_frame(window: &tauri::Window) {
     let (Ok(pos), Ok(size), Ok(scale)) = (window.outer_position(), window.inner_size(), window.scale_factor()) else {
         return;
@@ -771,11 +975,22 @@ fn save_popout_frame(window: &tauri::Window) {
     let _ = std::fs::write(file, format!("{} {} {} {}", pos.x, pos.y, size.width, size.height));
 }
 
+/// The mini player's default width, in logical pixels.
 const POPOUT_W: f64 = 360.0;
+/// The mini player's default height, in logical pixels.
 const POPOUT_H: f64 = 104.0;
+/// The gap between the mini player and the screen edges when it opens in its default spot.
 const POPOUT_MARGIN: f64 = 12.0;
 
-// async because building a window in a sync command deadlocks on Windows
+/// **Command.** Opens the mini player ("popout") and hides the main window. If the popout is
+/// already open it is brought to the front instead.
+///
+/// The popout is borderless, stays on top and shows on every workspace. It reopens at its saved
+/// position and size, unless the screen it was on is gone. Otherwise it opens at
+/// [`POPOUT_W`] × [`POPOUT_H`] in the top-right corner of the screen the main window is on.
+/// Closing it shows the main window again (see [`run`]).
+///
+/// It is `async` because building a window in a sync command deadlocks on Windows.
 #[tauri::command]
 async fn open_popout(app: AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("popout") {
@@ -820,22 +1035,32 @@ async fn open_popout(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// The OS media controls handle: media keys in, now-playing metadata out.
+/// Tauri-managed state: the OS media controls (MPRIS on Linux, the Now Playing widget on macOS,
+/// SMTC on Windows). Media keys come in through it and now-playing info goes out.
+///
 /// `None` when the platform integration could not start; the app then simply has no media keys.
 struct NowPlaying(Mutex<Option<MediaControls>>);
 
-// Windows hands the controls the window's HWND; everywhere else souvlaki needs nothing.
+/// The main window's HWND, which the Windows media controls must be attached to.
 #[cfg(target_os = "windows")]
 fn window_handle(app: &AppHandle) -> Option<*mut std::ffi::c_void> {
     app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as *mut std::ffi::c_void)
 }
 
+/// Only Windows needs a window handle for the media controls, so this is always `None`.
 #[cfg(not(target_os = "windows"))]
 fn window_handle(_app: &AppHandle) -> Option<*mut std::ffi::c_void> {
     None
 }
 
-// macOS requires the commands to be registered on the main thread, which is where setup runs.
+/// Starts the OS media controls and forwards their keys to the frontend as `media_key` events,
+/// with one of `"play"`, `"pause"`, `"toggle"`, `"next"` or `"prev"`. Other controls (seek,
+/// volume, shuffle) are ignored.
+///
+/// Returns `None`, after logging why, when the platform integration is not available.
+///
+/// Must run on the main thread, since macOS only accepts the registration there; Tauri's `setup`
+/// hook does.
 fn init_now_playing(app: &AppHandle) -> Option<MediaControls> {
     let hwnd = window_handle(app);
     // souvlaki panics without an HWND, so a missing window must skip the whole thing
@@ -861,7 +1086,8 @@ fn init_now_playing(app: &AppHandle) -> Option<MediaControls> {
             MediaControlEvent::Toggle => "toggle",
             MediaControlEvent::Next => "next",
             MediaControlEvent::Previous => "prev",
-            _ => return, // seek, volume, shuffle: not wired up
+            // seek, volume, shuffle: not wired up
+            _ => return,
         };
         let _ = handle.emit("media_key", key);
     }) {
@@ -871,8 +1097,11 @@ fn init_now_playing(app: &AppHandle) -> Option<MediaControls> {
     Some(controls)
 }
 
-/// What Control Center / SMTC / MPRIS show. `None` title means nothing is loaded: hide the widget.
-/// The update is marshalled to the main thread, which is where macOS accepts now-playing info.
+/// **Command.** Updates what the OS media controls show: the title, artist, album and whether it
+/// is playing. A `None` or blank title means nothing is loaded, and marks playback as stopped.
+///
+/// The update runs on the main thread, the only place macOS accepts now-playing info. Does
+/// nothing when the media controls are unavailable.
 #[tauri::command]
 fn set_now_playing(
     app: AppHandle,
@@ -893,7 +1122,8 @@ fn set_now_playing(
             title: title.as_deref(),
             artist: artist.as_deref(),
             album: album.as_deref(),
-            cover_url: None, // cover art needs a file URL on MPRIS and a data URL elsewhere; skipped
+            // cover art needs a file URL on MPRIS and a data URL elsewhere; skipped
+            cover_url: None,
             duration: None,
         });
         let playback = match (title.is_some(), playing) {
@@ -905,6 +1135,15 @@ fn set_now_playing(
     });
 }
 
+/// Builds and runs the Tauri app; called from `main`.
+///
+/// It registers the plugins and every command, starts the audio thread, the (empty) folder watcher
+/// slot and the OS media controls as managed state, and handles the mini player's window events:
+/// saving its frame when it closes and showing the main window again once it is gone.
+///
+/// # Panics
+///
+/// When Tauri fails to start.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1044,7 +1283,8 @@ mod tests {
             ("New Song", Some("New Band"), Some("New Record"), Some("Various"))
         );
         assert_eq!((t.year, t.track_no, t.disc), (Some(2024), Some(7), Some(2)));
-        assert_eq!(read_track(&p).title, "New Song"); // it landed in the file, not just the return value
+        // it landed in the file, not just the return value
+        assert_eq!(read_track(&p).title, "New Song");
 
         // None removes: the field reads back empty, the rest stay
         let t = write_tags_at(&p, tags(None)).unwrap();
@@ -1126,10 +1366,14 @@ mod tests {
     #[test]
     fn parses_progress() {
         assert_eq!(progress_frac("PLINTH_PROGRESS 50 200 NA"), Some(0.25));
-        assert_eq!(progress_frac("PLINTH_PROGRESS 50 NA 100"), Some(0.5)); // falls back to estimate
-        assert_eq!(progress_frac("PLINTH_PROGRESS 5 NA NA"), None); // total unknown
-        assert_eq!(progress_frac("PLINTH_PROGRESS 300 200 NA"), Some(1.0)); // clamped
-        assert_eq!(progress_frac("/music/PLINTH_PROGRESS.m4a"), None); // a path is not progress
+        // falls back to estimate
+        assert_eq!(progress_frac("PLINTH_PROGRESS 50 NA 100"), Some(0.5));
+        // total unknown
+        assert_eq!(progress_frac("PLINTH_PROGRESS 5 NA NA"), None);
+        // clamped
+        assert_eq!(progress_frac("PLINTH_PROGRESS 300 200 NA"), Some(1.0));
+        // a path is not progress
+        assert_eq!(progress_frac("/music/PLINTH_PROGRESS.m4a"), None);
     }
 
     #[test]
@@ -1139,10 +1383,12 @@ mod tests {
         assert_eq!(n("12 - 3Hunna (Remix).mp3"), Some(12));
         assert_eq!(n("7. Song.mp3"), Some(7));
         assert_eq!(n("03_Song.mp3"), Some(3));
-        assert_eq!(n("2 Chainz.mp3"), Some(2)); // ponytail: ambiguous with a title, accepted
+        // ponytail: ambiguous with a title, accepted
+        assert_eq!(n("2 Chainz.mp3"), Some(2));
         assert_eq!(n("1999.mp3"), None);
         assert_eq!(n("Song.mp3"), None);
-        assert_eq!(n("2024 Mix.mp3"), None); // 4 digits = a year, not a track
+        // 4 digits = a year, not a track
+        assert_eq!(n("2024 Mix.mp3"), None);
     }
 
     #[test]
@@ -1205,11 +1451,13 @@ mod tests {
         write_online_at(&p, Some(art.clone()), Some(lyrics)).unwrap();
 
         let t = read_track(&p);
-        assert_eq!((t.title.as_str(), t.artist.as_deref()), ("Song", Some("Band"))); // tags it had survive
+        // tags it had survive
+        assert_eq!((t.title.as_str(), t.artist.as_deref()), ("Song", Some("Band")));
         let f = lofty::read_from_path(&p).unwrap();
         let tag = f.primary_tag().unwrap();
         let front: Vec<_> = tag.pictures().iter().filter(|p| p.pic_type() == lofty::picture::PictureType::CoverFront).collect();
-        assert_eq!((tag.pictures().len(), front.len()), (2, 1)); // the new front cover and the old back one
+        // the new front cover and the old back one
+        assert_eq!((tag.pictures().len(), front.len()), (2, 1));
         assert_eq!(front[0].data(), art.as_slice());
         // plain wins over the LRC lines, and it reads back
         assert_eq!(tag.get_string(ItemKey::UnsyncLyrics), Some("hi\nthere"));
@@ -1235,18 +1483,22 @@ mod tests {
     fn playlists_round_trip() {
         let dir = std::env::temp_dir().join("plinth_playlists_round_trip");
         let _ = std::fs::remove_dir_all(&dir);
-        let p = dir.join("playlists.json"); // dir doesn't exist yet: write must create it
-        assert_eq!(read_playlists(&p).unwrap(), vec![]); // missing file = empty
+        // dir doesn't exist yet: write must create it
+        let p = dir.join("playlists.json");
+        // missing file = empty
+        assert_eq!(read_playlists(&p).unwrap(), vec![]);
         let want = vec![Playlist {
             id: "1".into(),
             name: "Late Night Study".into(),
-            tracks: vec!["a.mp3".into(), "a.mp3".into()], // duplicates are allowed
+            // duplicates are allowed
+            tracks: vec!["a.mp3".into(), "a.mp3".into()],
             rules: None,
         }];
         write_playlists(&p, &want).unwrap();
         assert_eq!(read_playlists(&p).unwrap(), want);
         std::fs::write(&p, b"not json").unwrap();
-        assert!(read_playlists(&p).is_err()); // damaged file must not read as empty
+        // damaged file must not read as empty
+        assert!(read_playlists(&p).is_err());
     }
 
     #[test]

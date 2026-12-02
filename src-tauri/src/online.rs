@@ -1,5 +1,22 @@
-//! Album art and lyrics from free sources (LRCLIB, MusicBrainz + Cover Art Archive), cached in app
-//! data so a file is never touched and an offline player simply shows what it already has.
+//! Album art and lyrics from free web services, cached in the app data folder.
+//!
+//! - **Lyrics** come from [LRCLIB](https://lrclib.net): an exact match on artist, title, album
+//!   and length first, then a search that accepts a hit within two seconds of the track's length.
+//! - **Cover art** comes from the [Cover Art Archive](https://coverartarchive.org), after a
+//!   [MusicBrainz](https://musicbrainz.org) search to find the release. A track with no album tag
+//!   is searched for by song (recording) instead.
+//!
+//! Nothing here writes to an audio file; embedding is a separate, explicit step
+//! (`write_online_at` in the crate root). The cache lives under the app data folder:
+//!
+//! - `lyrics/<key>.json`: an [`Entry`], keyed by the tag artist, title and album.
+//! - `covers/<key>.jpg`: the image bytes (JPEG or PNG despite the extension), keyed by album
+//!   artist and album, or by artist and title for a song with no album.
+//! - `covers/<key>.none`: the unix time a cover look-up found nothing.
+//!
+//! A "not found" is remembered for [`MISS_TTL`] so the services are not asked again on every
+//! play. Offline, the cache still answers, and a failed request is only an `Err` the caller
+//! shows as "nothing found".
 use std::{path::{Path, PathBuf}, sync::OnceLock, time::{Duration, SystemTime, UNIX_EPOCH}};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lofty::picture::MimeType;
@@ -7,19 +24,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::Track;
 
+/// The User-Agent sent with every request; MusicBrainz rejects clients without a meaningful one.
 const UA: &str = "Plinth/0.1.0 ( https://github.com/christufur/plinth )";
+/// How long a request may take before it is given up.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// A "not found" is remembered for a week: no point asking on every play, but a lyric sheet or a
 /// cover someone adds later should turn up without the user clearing anything.
 const MISS_TTL: u64 = 7 * 24 * 60 * 60;
 
+/// A track's lyrics, in either or both forms. Sent to the frontend as is.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Lyrics {
+    /// Time-stamped lyrics in LRC format (`[mm:ss.xx] line`), for a scrolling display.
     pub synced: Option<String>,
+    /// The lyrics as plain text.
     pub plain: Option<String>,
 }
 
 impl Lyrics {
+    /// Whether there are any lyrics at all; the default value means "not found".
     fn found(&self) -> bool {
         self.synced.is_some() || self.plain.is_some()
     }
@@ -28,22 +51,28 @@ impl Lyrics {
 /// A lyrics cache file: what the lookup found, or when it found nothing.
 #[derive(Serialize, Deserialize, Default)]
 struct Entry {
+    /// What was found; both fields `None` for a miss.
     #[serde(flatten)]
     lyrics: Lyrics,
+    /// For a miss, the unix time the look-up found nothing.
     missing_since: Option<u64>,
 }
 
-/// Still worth honoring, i.e. younger than the TTL. A clock that went backwards counts as fresh,
+/// Whether a miss recorded at `missing_since` is still trusted at `now`, i.e. younger than
+/// [`MISS_TTL`]. Once it is not, the look-up is due again. A clock that went backwards counts as fresh,
 /// so a timezone or NTP jump can't make the app hammer the service.
 fn miss_fresh(missing_since: u64, now: u64) -> bool {
     now.saturating_sub(missing_since) < MISS_TTL
 }
 
+/// The current unix time in seconds, or `0` if the clock is before 1970.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// FNV-1a, written out rather than `DefaultHasher`: that one may change between Rust releases,
+/// The 64-bit FNV-1a hash of `s`, used to name cache files.
+///
+/// It is written out rather than `DefaultHasher`: that one may change between Rust releases,
 /// which would orphan every cache file on an upgrade.
 fn hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -54,9 +83,11 @@ fn hash(s: &str) -> u64 {
     h
 }
 
-/// Cache file stem for a set of tag values. Case and padding are folded so the same album filed as
-/// "The Band " and "the band" keeps one entry; each part carries its length so a value that reads
-/// like two joined parts can't pass for that pair.
+/// The cache file stem for a set of tag values: a 16-digit hex hash.
+///
+/// Values are trimmed and lowercased first, so the same album filed as "The Band " and "the band"
+/// shares one entry. Each part carries its length, so a value that reads like two joined parts
+/// can't pass for that pair.
 fn key(parts: &[&str]) -> String {
     let mut framed = String::new();
     for p in parts {
@@ -67,7 +98,8 @@ fn key(parts: &[&str]) -> String {
     format!("{:016x}", hash(&framed))
 }
 
-/// Percent-encodes a query value: every name worth searching has a space, an & or a # in it.
+/// Percent-encodes `s` for use in a URL query, leaving only unreserved characters (letters,
+/// digits, `-`, `_`, `.`, `~`) as they are.
 fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -79,46 +111,61 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// Escapes a value for a Lucene field query, so a title with a quote in it can't break out.
+/// Escapes backslashes and double quotes for a quoted Lucene field value (MusicBrainz's search
+/// syntax), so a title with a quote in it cannot break out of the query.
 fn lucene(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// The credit and title to look up by: the frontend's cleaned names when it sent any, the tags
-/// otherwise. A download's tags are the video's own words, which no lyric sheet or search matches.
+/// The `(artist, title)` to search by.
+///
+/// The frontend's cleaned-up names win when given and not blank, each on its own; otherwise the
+/// tags are used (album artist before artist). This matters for downloads, whose tags are the
+/// video's own title, which no lyric sheet or search would match. The artist is empty when there
+/// is none anywhere.
 fn names(t: &Track, artist: Option<&str>, title: Option<&str>) -> (String, String) {
     let own = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     let artist = own(artist).or_else(|| t.album_artist.clone().or(t.artist.clone())).unwrap_or_default();
     (artist, own(title).unwrap_or_else(|| t.title.clone()))
 }
 
-/// The MusicBrainz release search: quoting keeps "AC/DC" or "Greatest Hits: 2" from changing what
+/// The MusicBrainz query for an album by an artist. Quoting keeps "AC/DC" or "Greatest Hits: 2" from changing what
 /// the query means.
 fn release_query(artist: &str, album: &str) -> String {
     format!("release:\"{}\" AND artist:\"{}\"", lucene(album), lucene(artist))
 }
 
-/// The recording search for art: a track with no album tag has no release to look up, only a song.
+/// The MusicBrainz query for a song by an artist, used for art when a track has no album tag.
 fn recording_query(artist: &str, title: &str) -> String {
     format!("recording:\"{}\" AND artist:\"{}\"", lucene(title), lucene(artist))
 }
 
-/// Cover cache key for a song with no album: its credit and cleaned title, framed apart from an
-/// album of the same name so a stray download never stands in for that album's art.
+/// The cover cache key for a song with no album, from its artist and title.
+///
+/// It is framed apart from album keys, so a song named like an album never shares that album's
+/// cached art.
 fn recording_key(artist: &str, title: &str) -> String {
     key(&["recording", artist, title])
 }
 
-/// The bytes' own picture type: cover art archive answers JPEG, but the tag must say what is there.
+/// The image type of `bytes`: PNG if they start with the PNG signature, otherwise JPEG.
+///
+/// The Cover Art Archive answers JPEG, but a tag's picture must state its real type.
 pub fn image_mime(bytes: &[u8]) -> MimeType {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { MimeType::Png } else { MimeType::Jpeg }
 }
 
+/// The image `bytes` as a base64 `data:` URL the webview can show directly.
 pub fn data_url(bytes: &[u8]) -> String {
     let mime = if image_mime(bytes) == MimeType::Png { "image/png" } else { "image/jpeg" };
     format!("data:{mime};base64,{}", STANDARD.encode(bytes))
 }
 
+/// The shared HTTP client, built on first use with [`TIMEOUT`] and [`UA`].
+///
+/// # Errors
+///
+/// When the client could not be built; the error is remembered and returned on every call.
 fn http() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
@@ -134,9 +181,15 @@ fn http() -> Result<&'static reqwest::Client, String> {
         .map_err(Clone::clone)
 }
 
-/// A GET answer, or None for 404: the service saying it has nothing, not an error. MusicBrainz
-/// answers 503 when it is busy, which is "come back in a moment": that earns a few retries, at the
-/// delay it asks for.
+/// Sends a GET request and returns the successful response, or `None` for a 404, which the
+/// services use to say they have nothing.
+///
+/// A 503 (MusicBrainz is busy) is retried up to twice, after the `Retry-After` delay it asks for
+/// (2 seconds if it gives none, 5 at most).
+///
+/// # Errors
+///
+/// When the request fails or ends in any other non-success status.
 async fn get(url: &str) -> Result<Option<reqwest::Response>, String> {
     let mut attempt = 0;
     loop {
@@ -162,7 +215,10 @@ async fn get(url: &str) -> Result<Option<reqwest::Response>, String> {
     }
 }
 
-/// MusicBrainz allows one request a second; this takes a turn and holds it until the second is up.
+/// Waits for a turn to call MusicBrainz or the Cover Art Archive, which allow one request a second.
+///
+/// Calls are serialized through a global lock, and each one waits until a second has passed since
+/// the previous call's turn.
 async fn slot() {
     static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
     let mut last = LAST.lock().await;
@@ -172,14 +228,17 @@ async fn slot() {
     *last = Some(tokio::time::Instant::now());
 }
 
+/// The lyrics cache file for key `k`: `<base>/lyrics/<k>.json`.
 fn entry_file(base: &Path, k: &str) -> PathBuf {
     base.join("lyrics").join(format!("{k}.json"))
 }
 
+/// The cached lyrics [`Entry`] for key `k`, or `None` if there is none or it cannot be parsed.
 fn read_entry(base: &Path, k: &str) -> Option<Entry> {
     serde_json::from_slice(&std::fs::read(entry_file(base, k)).ok()?).ok()
 }
 
+/// Caches `lyrics` under key `k`. Empty lyrics are saved as a miss, stamped with the current time.
 fn write_entry(base: &Path, k: &str, lyrics: &Lyrics) -> Result<(), String> {
     let file = entry_file(base, k);
     if let Some(dir) = file.parent() {
@@ -190,18 +249,20 @@ fn write_entry(base: &Path, k: &str, lyrics: &Lyrics) -> Result<(), String> {
     std::fs::write(&file, bytes).map_err(|e| format!("Could not cache lyrics: {e}"))
 }
 
+/// The cover cache file for an album: `<base>/covers/<key>.jpg`.
 fn cover_file(base: &Path, artist: &str, album: &str) -> PathBuf {
     base.join("covers").join(format!("{}.jpg", key(&[artist, album])))
 }
 
-/// A song's own art, where one with no album tag keeps it: filed under its cleaned names.
+/// The cover cache file for a song with no album, keyed by [`recording_key`].
 fn recording_file(base: &Path, artist: &str, title: &str) -> PathBuf {
     base.join("covers").join(format!("{}.jpg", recording_key(artist, title)))
 }
 
-/// Cached art for a track, as the data URL the webview takes. Never touches the network: this is
-/// what `cover_art` falls back to when the file and its folder have nothing. An album-less track
-/// reads its recording's cache, which is keyed by the same cleaned names the look-up used.
+/// Cached art for a track as a `data:` URL, without touching the network.
+///
+/// A track with an album reads the album's cache (it needs an artist tag too). One without reads
+/// its song's cache, keyed by the same names [`fetch_cover`] searched with (see [`names`]).
 pub fn cached_cover(base: &Path, t: &Track, artist: Option<&str>, title: Option<&str>) -> Option<String> {
     match t.album.as_ref().filter(|a| !a.trim().is_empty()) {
         Some(album) => {
@@ -215,7 +276,9 @@ pub fn cached_cover(base: &Path, t: &Track, artist: Option<&str>, title: Option<
     }
 }
 
-/// What the cache already holds for a track: fetched art bytes and lyrics, either or neither.
+/// The fetched art bytes and lyrics the cache holds for a track, either or neither.
+///
+/// Art is only found for a track with an artist and album tag. Used to embed them into the file.
 pub fn cached(base: &Path, t: &Track) -> (Option<Vec<u8>>, Option<Lyrics>) {
     let artist = t.album_artist.clone().or(t.artist.clone());
     let art = artist
@@ -225,17 +288,24 @@ pub fn cached(base: &Path, t: &Track) -> (Option<Vec<u8>>, Option<Lyrics>) {
     (art, cached_lyrics(base, t))
 }
 
-/// Lyrics the cache already holds, never the network: the panel's answer when online look-ups are
-/// off. A remembered miss reads as nothing, since there is no lookup to save it for.
+/// Lyrics the cache holds for a track, without touching the network. A remembered miss, or a
+/// track with no artist tag, gives `None`.
 pub fn cached_lyrics(base: &Path, t: &Track) -> Option<Lyrics> {
     let artist = t.album_artist.clone().or(t.artist.clone())?;
     let k = key(&[&artist, &t.title, t.album.as_deref().unwrap_or("")]);
     read_entry(base, &k).map(|e| e.lyrics).filter(Lyrics::found)
 }
 
-/// Lyrics for a track, from the cache unless they are missing or were missing long enough to retry.
-/// The override names only steer the search: the cache stays keyed by the tags, so the tag editor's
-/// "Save into file" reads back whatever this fetched.
+/// Lyrics for a track: from the cache when it has them or a recent miss, otherwise from LRCLIB,
+/// whose answer (found or not) is then cached.
+///
+/// `artist` and `title` override the tags for the search only (see [`names`]). The cache stays
+/// keyed by the tags, so [`cached`] finds what this fetched. `Ok(None)` means no lyrics, including
+/// when there is no artist or title to search by.
+///
+/// # Errors
+///
+/// When the request fails or the answer cannot be cached.
 pub async fn fetch_lyrics(
     base: &Path,
     t: &Track,
@@ -245,7 +315,8 @@ pub async fn fetch_lyrics(
     let tags_artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
     let (artist, title) = names(t, artist, title);
     if artist.trim().is_empty() || title.trim().is_empty() {
-        return Ok(None); // nothing to look it up by
+        // nothing to look it up by
+        return Ok(None);
     }
     let k = key(&[&tags_artist, &t.title, t.album.as_deref().unwrap_or("")]);
     if let Some(e) = read_entry(base, &k) {
@@ -260,21 +331,30 @@ pub async fn fetch_lyrics(
     write_entry(base, &k, &found)?;
     Ok(found.found().then_some(found))
 }
-/// The text answer from one LRCLIB record; blank fields are the same as none.
+/// The [`Lyrics`] in one LRCLIB record, trimmed, with blank fields read as missing.
 fn lyrics_of(r: Lrclib) -> Lyrics {
     let clean = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     Lyrics { synced: clean(r.synced), plain: clean(r.plain) }
 }
 
+/// One record in an LRCLIB answer, from `/api/get` or each hit of `/api/search`.
 #[derive(Deserialize)]
 struct Lrclib {
+    /// LRC-format lyrics.
     #[serde(rename = "syncedLyrics")]
     synced: Option<String>,
+    /// Plain-text lyrics.
     #[serde(rename = "plainLyrics")]
     plain: Option<String>,
+    /// The recording's length in seconds.
     duration: Option<f64>,
 }
 
+/// Looks lyrics up on LRCLIB, returning empty [`Lyrics`] when there are none.
+///
+/// It first asks `/api/get` for an exact match on artist, title, album and length (`secs`). Failing
+/// that it searches for `"<artist> <title>"` and takes the first hit within two seconds of
+/// `secs`, so a cover or a different mix is not taken for this recording.
 async fn lrclib(artist: &str, title: &str, album: Option<&str>, secs: f64) -> Result<Lyrics, String> {
     let url = format!(
         "https://lrclib.net/api/get?artist_name={}&track_name={}&album_name={}&duration={}",
@@ -299,29 +379,46 @@ async fn lrclib(artist: &str, title: &str, album: Option<&str>, secs: f64) -> Re
         .map_or_else(Lyrics::default, lyrics_of))
 }
 
+/// A MusicBrainz release search answer; only the release IDs are used.
 #[derive(Deserialize)]
 struct ReleaseSearch {
+    /// The matches, best first.
     releases: Vec<Release>,
 }
 
+/// A MusicBrainz release; its ID is what the Cover Art Archive is asked about.
 #[derive(Deserialize)]
 struct Release {
+    /// The release's MusicBrainz ID (MBID).
     id: String,
 }
 
+/// A MusicBrainz recording search answer.
 #[derive(Deserialize)]
 struct RecordingSearch {
+    /// The matches, best first.
     recordings: Vec<Recording>,
 }
 
+/// A MusicBrainz recording, with the releases it appears on.
 #[derive(Deserialize)]
 struct Recording {
+    /// The releases it appears on; absent in the answer when there are none.
     #[serde(default)]
     releases: Vec<Release>,
 }
 
-/// Album art from the Cover Art Archive, found through a MusicBrainz release search; cached per
-/// album and handed back as a data URL. With no album tag the song itself is the search.
+/// Cover art for a track as a `data:` URL: from the cache, or from the Cover Art Archive after a
+/// MusicBrainz release search by album artist (else artist) and album.
+///
+/// Found art is cached per album; a miss is remembered for [`MISS_TTL`]. A track with no album tag
+/// is searched for by song instead (see [`recording_cover`]), with `artist` and `title`
+/// overriding the tags as in [`names`]. `Ok(None)` means no art, including when an album has no
+/// artist to search by.
+///
+/// # Errors
+///
+/// When a request fails or the cover folder cannot be created.
 pub async fn fetch_cover(
     base: &Path,
     t: &Track,
@@ -330,7 +427,8 @@ pub async fn fetch_cover(
 ) -> Result<Option<String>, String> {
     let Some(album) = t.album.clone().filter(|a| !a.trim().is_empty()) else {
         let (artist, title) = names(t, artist, title);
-        return recording_cover(base, &artist, &title).await; // a stray download has no album to look up
+        // a stray download has no album to look up
+        return recording_cover(base, &artist, &title).await;
     };
     let tag_artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
     if tag_artist.trim().is_empty() {
@@ -357,12 +455,14 @@ pub async fn fetch_cover(
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     }
-    let _ = std::fs::write(&file, &bytes); // still show it this time even if it can't be cached
+    // still show it this time even if it can't be cached
+    let _ = std::fs::write(&file, &bytes);
     Ok(Some(data_url(&bytes)))
 }
 
-/// Art for a song with no album tag, found through a MusicBrainz recording search and cached by its
-/// credit and title, with a miss of its own: one stray download never stands in for an album.
+/// Cover art for a song with no album tag: from the cache, or found through a MusicBrainz
+/// recording search. Cached, with its own miss file, under [`recording_file`], apart from any
+/// album's art.
 async fn recording_cover(base: &Path, artist: &str, title: &str) -> Result<Option<String>, String> {
     if artist.trim().is_empty() || title.trim().is_empty() {
         return Ok(None);
@@ -391,6 +491,8 @@ async fn recording_cover(base: &Path, artist: &str, title: &str) -> Result<Optio
     Ok(Some(data_url(&bytes)))
 }
 
+/// Searches MusicBrainz for an album and returns the front cover of the first of the top five
+/// matches that has one.
 async fn coverart(artist: &str, album: &str) -> Result<Option<Vec<u8>>, String> {
     slot().await;
     let url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=5", encode(&release_query(artist, album)));
@@ -402,7 +504,8 @@ async fn coverart(artist: &str, album: &str) -> Result<Option<Vec<u8>>, String> 
     front_cover(&ids).await
 }
 
-/// The recording search: a song's own releases are where its art lives, often on one of them only.
+/// Searches MusicBrainz for a song and returns a front cover from the releases it appears on;
+/// often only one of them has art.
 async fn recordingart(artist: &str, title: &str) -> Result<Option<Vec<u8>>, String> {
     slot().await;
     let url = format!("https://musicbrainz.org/ws/2/recording/?query={}&fmt=json&limit=5", encode(&recording_query(artist, title)));
@@ -419,7 +522,9 @@ async fn recordingart(artist: &str, title: &str) -> Result<Option<Vec<u8>>, Stri
     front_cover(&ids).await
 }
 
-/// The first release among these with a front image: the best match may have no art, the next one often does.
+/// Downloads the 500px front cover of the first release, among the first five given, that has one.
+///
+/// The best search match may have no art while the next one does, hence trying several.
 async fn front_cover(releases: &[&str]) -> Result<Option<Vec<u8>>, String> {
     for id in releases.iter().take(5) {
         slot().await;
@@ -454,9 +559,11 @@ mod tests {
         let now = 1_800_000_000;
         assert!(miss_fresh(now, now));
         assert!(miss_fresh(now - MISS_TTL + 1, now));
-        assert!(!miss_fresh(now - MISS_TTL, now)); // exactly a week old: due again
+        // exactly a week old: due again
+        assert!(!miss_fresh(now - MISS_TTL, now));
         assert!(!miss_fresh(now - MISS_TTL - 60, now));
-        assert!(miss_fresh(now + 60, now)); // a clock that went backwards is not a stampede
+        // a clock that went backwards is not a stampede
+        assert!(miss_fresh(now + 60, now));
     }
 
     #[test]
@@ -464,7 +571,8 @@ mod tests {
         let dir = std::env::temp_dir().join("plinth_lyrics_cache_test");
         let _ = std::fs::remove_dir_all(&dir);
         let k = key(&["Band", "Song", "Record"]);
-        assert!(read_entry(&dir, &k).is_none()); // nothing cached yet: a lookup is due
+        // nothing cached yet: a lookup is due
+        assert!(read_entry(&dir, &k).is_none());
         write_entry(&dir, &k, &Lyrics::default()).unwrap();
         let e = read_entry(&dir, &k).unwrap();
         assert!(!e.lyrics.found());
