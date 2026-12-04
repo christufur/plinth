@@ -35,6 +35,8 @@ let now: string | null = null;
 let started = 0;
 // how many tracks at the front of the queue got there by previous, not by being queued
 let returned = 0;
+// seconds into `now` to start from on the next play; set by a restored session, used once
+let resumeAt = 0;
 // the next track, decoded and waiting in the audio thread behind the playing one; see syncPreload
 let staged: ReturnType<typeof nextTrack> = null;
 // `send` is false for a gapless hand-over: the audio thread is already on the track, so only the
@@ -42,6 +44,7 @@ let staged: ReturnType<typeof nextTrack> = null;
 function start(path: string, send = true) {
   if (now) player.history = [...player.history, now].slice(-HISTORY);
   now = path;
+  resumeAt = 0;
   // play empties the audio thread, and a hand-over has just used it up
   staged = null;
   return send ? invoke("play", { path }) : Promise.resolve();
@@ -301,11 +304,17 @@ export function undoQueue() {
 }
 
 // after the list ran out the audio thread is empty, so resume has nothing left: play the last track again
-export const toggle = () =>
-  player.state === "stopped" && now ? invoke("play", { path: now }) : invoke(player.state === "playing" ? "pause" : "resume");
+export function toggle() {
+  if (player.state !== "stopped" || !now) return invoke(player.state === "playing" ? "pause" : "resume");
+  const startAt = resumeAt;
+  resumeAt = 0;
+  return invoke("play", { path: now, startAt });
+}
 export const seek = (secs: number) => {
   // optimistic; Rust confirms on next tick
   player.pos = Math.max(0, secs);
+  // nothing loaded yet (a restored session): play starts there instead
+  if (player.state === "stopped" && now) resumeAt = player.pos;
   return invoke("seek", { secs });
 };
 export const setVolume = (vol: number) => {
@@ -326,3 +335,30 @@ export function toggleMute() {
 }
 const savedVolume = localStorage.getItem("volume");
 if (savedVolume !== null) setVolume(+savedVolume);
+
+// Resume where the app was closed: the track, its position and the lists come back paused, and play
+// starts from there. Saved on every change; the position at most once a second.
+type Session = Pick<typeof player, "track" | "pos" | "duration" | "context" | "at" | "queue" | "fromQueue" | "shuffle"> & {
+  ordered: string[] | null;
+};
+try {
+  const s: Session | null = JSON.parse(localStorage.getItem("session") ?? "null");
+  if (s?.track) {
+    ({ track: player.track, pos: player.pos, duration: player.duration, context: player.context, at: player.at } = s);
+    ({ queue: player.queue, fromQueue: player.fromQueue, shuffle: player.shuffle, ordered } = s);
+    now = s.track;
+    resumeAt = s.pos;
+  }
+} catch {
+  // a broken save only loses the session, never the app start
+  localStorage.removeItem("session");
+}
+$effect.root(() => {
+  // whole seconds, so the ~100 ms position ticks do not rewrite the lists each time
+  const pos = $derived(Math.floor(player.pos));
+  $effect(() => {
+    const { track, duration, context, at, queue, fromQueue, shuffle } = player;
+    const s: Session = { track, pos, duration, context, at, queue, fromQueue, shuffle, ordered };
+    localStorage.setItem("session", JSON.stringify(s));
+  });
+});
