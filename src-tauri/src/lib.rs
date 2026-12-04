@@ -910,10 +910,11 @@ fn save_playlists(app: AppHandle, playlists: Vec<Playlist>) -> Result<(), String
    write_playlists(&playlists_file(&app)?, &playlists)
 }
 
-/// **Command.** Plays a file now. See [`player::Cmd::Play`].
+/// **Command.** Plays a file now, from `start_at` seconds in (from the start if absent). See
+/// [`player::Cmd::Play`].
 #[tauri::command]
-fn play(path: String, a: State<Audio>) {
-    send(&a, player::Cmd::Play(path))
+fn play(path: String, start_at: Option<f64>, a: State<Audio>) {
+    send(&a, player::Cmd::Play(path, start_at.unwrap_or(0.0)))
 }
 
 /// **Command.** Stages the next track behind the playing one so it starts with no gap; `None`

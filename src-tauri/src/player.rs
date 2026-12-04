@@ -24,9 +24,10 @@ use tauri::{AppHandle, Emitter};
 
 /// A request to the audio thread, sent over the channel [`spawn`] returns.
 pub enum Cmd {
-    /// Stop whatever is playing (and drop any staged track), then play the file at this path.
-    /// Emits `track_changed` and `state_changed`, or `play_failed` if the file cannot be decoded.
-    Play(String),
+    /// Stop whatever is playing (and drop any staged track), then play the file at this path,
+    /// starting this many seconds in (clamped to its length). Emits `track_changed` and
+    /// `state_changed`, or `play_failed` if the file cannot be decoded.
+    Play(String, f64),
     /// Stage this file to start the moment the current track ends, replacing any earlier staged
     /// one. `None` only cancels the staged track. Ignored when nothing is playing.
     Preload(Option<String>),
@@ -165,13 +166,18 @@ pub fn spawn(app: AppHandle) -> Sender<Cmd> {
             // command changes anything: the frontend may be about to move the queue under it
             let switched = announce_switch(&app, &mut preloaded, &mut duration);
             match cmd {
-                Ok(Cmd::Play(path)) => {
-                    let Some((src, secs)) = decode(&path) else {
+                Ok(Cmd::Play(path, start)) => {
+                    let Some((mut src, secs)) = decode(&path) else {
                         // missing or unreadable: the frontend skips on, instead of stalling in silence
                         let _ = app.emit("play_failed", &path);
                         continue;
                     };
                     duration = secs;
+                    // seek the decoder before it is appended, so no sound from the start comes out first
+                    if start > 0.0 {
+                        let max = if secs > 0.0 { secs } else { f64::INFINITY };
+                        let _ = rodio::Source::try_seek(&mut src, Duration::from_secs_f64(start.min(max)));
+                    }
                     // also throws away a staged track
                     player.clear();
                     preloaded = None;
